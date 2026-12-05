@@ -312,6 +312,11 @@ static void _setup(struct mGUIRunner* runner) {
 		mCoreConfigSetDefaultIntValue(&runner->config, "threadedVideo", 1);
 		mCoreConfigSetDefaultIntValue(&runner->config, "threadedVideo.flushScanline", 0);
 		mCoreLoadForeignConfig(runner->core, &runner->config);
+	} else {
+		// One core: render each frame in one go at its end, which keeps the
+		// renderer and the CPU emulation from thrashing the instruction cache
+		mCoreConfigSetDefaultIntValue(&runner->config, "threadedVideo", 2);
+		mCoreLoadForeignConfig(runner->core, &runner->config);
 	}
 
 	runner->core->setPeripheral(runner->core, mPERIPH_ROTATION, &rotation.d);

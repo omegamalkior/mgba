@@ -345,6 +345,11 @@ static void _reloadSettings(void) {
 	}
 #endif
 
+#ifdef ENABLE_DEFERRED_VIDEO
+	// Render each frame in one go when it ends (see deferred-proxy.h)
+	mCoreConfigSetDefaultIntValue(&core->config, "threadedVideo", 2);
+#endif
+
 	mCoreConfigLoadDefaults(&core->config, &opts);
 	mCoreLoadConfig(core);
 }

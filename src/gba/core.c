@@ -19,6 +19,10 @@
 #ifndef DISABLE_THREADING
 #include <mgba/feature/thread-proxy.h>
 #endif
+#if !defined(MINIMAL_CORE) || defined(ENABLE_DEFERRED_VIDEO)
+#define GBA_CORE_VIDEO_PROXY
+#include <mgba/feature/deferred-proxy.h>
+#endif
 #ifdef BUILD_GLES3
 #include <mgba/internal/gba/renderers/gl.h>
 #endif
@@ -202,9 +206,12 @@ struct GBACore {
 #ifdef BUILD_GLES3
 	struct GBAVideoGLRenderer glRenderer;
 #endif
+#ifdef GBA_CORE_VIDEO_PROXY
+	struct GBAVideoProxyRenderer proxyRenderer;
+	struct mVideoDeferredProxy deferredProxy;
+#endif
 #ifndef MINIMAL_CORE
 	struct GBAVideoProxyRenderer vlProxy;
-	struct GBAVideoProxyRenderer proxyRenderer;
 	struct mVideoLogContext* logContext;
 #endif
 	struct mCoreCallbacks logCallbacks;
@@ -294,9 +301,12 @@ static bool _GBACoreInit(struct mCore* core) {
 #ifndef DISABLE_THREADING
 	mVideoThreadProxyCreate(&gbacore->threadProxy);
 #endif
+#ifdef GBA_CORE_VIDEO_PROXY
+	mVideoDeferredProxyCreate(&gbacore->deferredProxy);
+	gbacore->proxyRenderer.logger = NULL;
+#endif
 #ifndef MINIMAL_CORE
 	gbacore->vlProxy.logger = NULL;
-	gbacore->proxyRenderer.logger = NULL;
 #endif
 
 #if defined(ENABLE_VFS) && defined(ENABLE_DIRECTORIES)
@@ -483,10 +493,13 @@ static void _GBACoreReloadConfigOption(struct mCore* core, const char* option, c
 		}
 	}
 
-#ifndef MINIMAL_CORE
+#ifdef GBA_CORE_VIDEO_PROXY
 	if (strcmp("threadedVideo.flushScanline", option) == 0) {
 		int flushScanline = -1;
 		mCoreConfigGetIntValue(config, "threadedVideo.flushScanline", &flushScanline);
+		if (core->videoLogger == &gbacore->deferredProxy.d) {
+			flushScanline = -1; // Nothing runs in parallel: flushing early only adds lag
+		}
 		gbacore->proxyRenderer.flushScanline = flushScanline;
 	}
 #endif
@@ -755,20 +768,29 @@ static void _GBACoreReset(struct mCore* core) {
 			gbacore->glRenderer.scale = 1;
 		}
 #endif
-#ifndef DISABLE_THREADING
-		if (mCoreConfigGetBoolValue(&core->config, "threadedVideo", &value) && value) {
-			if (!core->videoLogger) {
-				core->videoLogger = &gbacore->threadProxy.d;
-			}
+		int threadedVideo = 0;
+		mCoreConfigGetIntValue(&core->config, "threadedVideo", &threadedVideo);
+#ifdef GBA_CORE_VIDEO_PROXY
+		if (threadedVideo == 2 && !core->videoLogger) {
+			// Deferred: whole frames rendered on this thread when flushed
+			core->videoLogger = &gbacore->deferredProxy.d;
 		}
 #endif
-#ifndef MINIMAL_CORE
+#ifndef DISABLE_THREADING
+		if (threadedVideo && threadedVideo != 2 && !core->videoLogger) {
+			core->videoLogger = &gbacore->threadProxy.d;
+		}
+#endif
+#ifdef GBA_CORE_VIDEO_PROXY
 		if (renderer && core->videoLogger) {
 			GBAVideoProxyRendererCreate(&gbacore->proxyRenderer, renderer, core->videoLogger);
 			renderer = &gbacore->proxyRenderer.d;
 
 			int flushScanline = -1;
 			mCoreConfigGetIntValue(&core->config, "threadedVideo.flushScanline", &flushScanline);
+			if (core->videoLogger == &gbacore->deferredProxy.d) {
+				flushScanline = -1; // Nothing runs in parallel: flushing early only adds lag
+			}
 			gbacore->proxyRenderer.flushScanline = flushScanline;
 		}
 #endif
@@ -864,6 +886,21 @@ static void _GBACoreRunFrame(struct mCore* core) {
 	while (gba->video.frameCounter == frameCounter && mTimingCurrentTime(&gba->timing) - startCycle < VIDEO_TOTAL_LENGTH + VIDEO_HORIZONTAL_LENGTH) {
 		ARMRunLoop(core->cpu);
 	}
+#ifdef GBA_CORE_VIDEO_PROXY
+	struct GBACore* gbacore = (struct GBACore*) core;
+	if (core->videoLogger == &gbacore->deferredProxy.d && gba->video.renderer == &gbacore->proxyRenderer.d &&
+	    mVideoDeferredProxyFrameCheck(&gbacore->deferredProxy)) {
+		// Too much VRAM traffic to defer: render each scanline directly again
+		// (until the next reset)
+		struct GBAVideoRenderer* backend = gbacore->proxyRenderer.backend;
+		core->videoLogger->wait(core->videoLogger);
+		GBAVideoProxyRendererUnshim(&gba->video, &gbacore->proxyRenderer);
+		core->videoLogger = NULL;
+		// VRAM written after the last queued scanline never reached it
+		backend->writeVRAM(backend, 0);
+		mLOG(GBA_VIDEO, INFO, "Heavy VRAM traffic: rendering scanlines directly");
+	}
+#endif
 }
 
 static void _GBACoreRunLoop(struct mCore* core) {

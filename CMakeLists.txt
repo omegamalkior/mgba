@@ -1041,6 +1041,15 @@ if(BUILD_LIBRETRO)
 		list(APPEND RETRO_SRC ${CMAKE_CURRENT_SOURCE_DIR}/src/util/vfs/vfs-fd.c)
 		# The ROM buffer comes from the standalone 3DS app, not from libretro
 		list(REMOVE_ITEM RETRO_OS_DEFINES FIXED_ROM_BUFFER)
+		# One CPU core: render whole frames at once (see deferred-proxy.h)
+		set(LIBRETRO_DEFERRED_VIDEO ON)
+	endif()
+	if(LIBRETRO_DEFERRED_VIDEO)
+		list(APPEND RETRO_SRC
+			${CMAKE_CURRENT_SOURCE_DIR}/src/gba/extra/proxy.c
+			${CMAKE_CURRENT_SOURCE_DIR}/src/feature/video-logger.c
+			${CMAKE_CURRENT_SOURCE_DIR}/src/feature/deferred-proxy.c)
+		list(APPEND RETRO_OS_DEFINES ENABLE_DEFERRED_VIDEO)
 	endif()
 	if(LIBRETRO_STATIC)
 		# Consoles link the core into the frontend (e.g. RetroArch 3DS)

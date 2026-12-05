@@ -1,6 +1,7 @@
 include(ExportDirectory)
 set(SOURCE_FILES
 	commandline.c
+	deferred-proxy.c
 	proxy-backend.c
 	thread-proxy.c
 	video-backend.c
