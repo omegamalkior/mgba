@@ -26,8 +26,9 @@ How
    Old 3DS and 804 MHz on New 3DS (with 2 MB L2 cache).
 3. Anchors for k:
    - k ~= 1.4 (best case): the ARM11 simulator used for gpSP (armemu) gives 1.37
-     cycles per instruction on the Fusion intro (gpSP benchmarks). Whether it
-     models caches is unconfirmed.
+     cycles per instruction on the Fusion intro (gpSP benchmarks). It models
+     the pipeline (load-use, multiply, LDM/STM, 6-cycle branch mispredicts) but
+     no caches, so the real k is higher: 1.4 is a floor for k, a ceiling for FPS.
    - gpSP (1.63 M instructions per frame here) is reported to run at full speed
      on Old 3DS (gpsp-3d README, GBAtemp users): k <= 2.76 for gpSP's code. That
      limit does not carry over to mGBA's interpreter, which may have a higher k.
