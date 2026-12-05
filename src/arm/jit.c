@@ -2152,9 +2152,70 @@ static void _armEmitDataProcessing(struct ARMJitInsnContext* ctx, uint32_t opcod
 	_nativeCycles(ctx);
 }
 
+/* Non-S MUL/MLA in a block outside the cartridge: there the stall of the
+ * interpreter's ARM_WAIT_SMUL is just the wait, so the cost is r6 + wait +
+ * (N32 - S32), where wait is 1-4 by the significant bytes of rs (plus 1 for
+ * MLA). Returns false to leave it to the interpreter. */
+static bool _armEmitMultiply(struct ARMJitInsnContext* ctx, uint32_t opcode) {
+	if ((opcode & 0x0FC000F0) != 0x00000090 || (opcode & 0x00100000)) {
+		return false;
+	}
+	if (ctx->block->guestAddress >> 24 >= GBA_REGION_ROM0) {
+		return false;
+	}
+	unsigned cond = opcode >> 28;
+	if (cond == COND_NV) {
+		return false;
+	}
+	bool accumulate = opcode & 0x00200000;
+	unsigned rd = (opcode >> 16) & 0xF;
+	unsigned rn = (opcode >> 12) & 0xF;
+	unsigned rs = (opcode >> 8) & 0xF;
+	unsigned rm = opcode & 0xF;
+	if (rd == ARM_PC || rs == ARM_PC || rm == ARM_PC || (accumulate && rn == ARM_PC)) {
+		return false;
+	}
+	struct ARMJitEmitter* e = ctx->e;
+	uint32_t* skip = NULL;
+	if (cond != COND_AL) {
+		_flagsNeedHost(e);
+		_flagsToR8(e);
+		skip = _bPlaceholder(e, cond ^ 1);
+	}
+	_loadGuestReg(ctx, R1, rm, 0);
+	_loadGuestReg(ctx, R2, rs, 0);
+	if (accumulate) {
+		_loadGuestReg(ctx, R0, rn, 0);
+		_emit(e, 0xE0200090 | (R0 << 16) | (R0 << 12) | (R2 << 8) | R1); // mla r0, r1, r2, r0
+	} else {
+		_emit(e, 0xE0000090 | (R0 << 16) | (R2 << 8) | R1); // mul r0, r1, r2
+	}
+	_storeGuestReg(ctx, R0, rd);
+	// wait = 4 - clz((rs ^ (rs asr 31)) | 1) / 8
+	_dpReg(e, COND_AL, ALU_EOR, false, R3, R2, R2, SHIFT_ASR, 31);
+	_dpImm(e, COND_AL, ALU_ORR, false, R3, R3, 1);
+	_emit(e, 0xE16F0F10 | (R3 << 12) | R3); // clz r3, r3
+	_dpReg(e, COND_AL, ALU_SUB, false, R5, R5, R3, SHIFT_LSR, 3);
+	_ldr(e, R12, R4, offsetof(struct ARMCore, memory.activeNonseqCycles32));
+	_ldr(e, R3, R4, offsetof(struct ARMCore, memory.activeSeqCycles32));
+	_dpReg(e, COND_AL, ALU_SUB, false, R12, R12, R3, SHIFT_LSL, 0);
+	_dpReg(e, COND_AL, ALU_ADD, false, R5, R5, R12, SHIFT_LSL, 0);
+	_dpImm(e, COND_AL, ALU_ADD, false, R5, R5, accumulate ? 5 : 4);
+	if (skip) {
+		_flagsToR8(e);
+		_patchBranch(skip, e->ptr);
+	}
+	// Variable cost: never part of a batched run
+	_cyclesAndCheck(ctx);
+	return true;
+}
+
 static void _armEmitInstruction(struct ARMJitInsnContext* ctx, uint32_t opcode, bool* endBlock) {
 	if (_armIsNativeDataProcessing(opcode)) {
 		_armEmitDataProcessing(ctx, opcode);
+		return;
+	}
+	if (_armEmitMultiply(ctx, opcode)) {
 		return;
 	}
 	bool branchClass = _armIsBranchClass(opcode);
