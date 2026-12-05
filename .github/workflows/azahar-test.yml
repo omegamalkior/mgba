@@ -36,9 +36,9 @@ jobs:
           python3 ../w/.github/azahar-test/hook.py .
           mkdir b && cd b
           cmake .. -DCMAKE_TOOLCHAIN_FILE=../src/platform/3ds/CMakeToolchain.txt -DCMAKE_BUILD_TYPE=Release >../../cmake.log 2>&1 || (tail -40 ../../cmake.log; exit 1)
-          make -j4 >../../make.log 2>&1 || (grep -E 'error|Error' ../../make.log | head -40; tail -30 ../../make.log; exit 1)
+          make -j4 mgba.elf >../../make.log 2>&1 || (grep -E 'error|Error' ../../make.log | head -40; tail -30 ../../make.log; exit 1)
           mkdir -p $GITHUB_WORKSPACE/out
-          cp "$(find . -name 'mgba.3dsx' | head -1)" $GITHUB_WORKSPACE/out/mgba_test_${{ matrix.name }}.3dsx
+          3dsxtool "$(find . -name mgba.elf | head -1)" $GITHUB_WORKSPACE/out/mgba_test_${{ matrix.name }}.3dsx
           ls -la $GITHUB_WORKSPACE/out
       - uses: actions/upload-artifact@v4
         with:
@@ -52,7 +52,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: test_stock, repo: mgba-emu/mgba, sha: '190a68d6095d6d9ce71f0bf56a359d5db5589cfc', core: mgba, kind: test}
+          - {name: test_stock, repo: libretro/mgba, sha: '7a12d6d4b9acb14c0ae62c9166b6a2f3d08007f6', core: mgba, kind: test}
           - {name: test_dyn, repo: omegamalkior/mgba, sha: 'f0b3e55b48ad89e6e9eafa98c86287cc3e2e138e', core: mgba_dynarec, kind: test}
           - {name: release, repo: omegamalkior/mgba, sha: 'f0b3e55b48ad89e6e9eafa98c86287cc3e2e138e', core: mgba_dynarec, kind: release}
     steps:
