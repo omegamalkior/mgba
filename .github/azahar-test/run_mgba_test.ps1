@@ -14,15 +14,44 @@ $rom = Join-Path $sd 'roms\gba\Metroid Fusion.gba'
 $keep = Join-Path $here 'test output'
 $bin = Join-Path $here 'builds'
 
+# Azahar runs on its own hidden Windows desktop: nothing appears on screen,
+# in the taskbar or takes focus. The desktop is closed after each run.
 Add-Type @'
 using System; using System.Runtime.InteropServices;
 public static class AzWin {
   public delegate bool EnumProc(IntPtr h, IntPtr l);
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  public struct STARTUPINFO { public int cb; public string lpReserved; public string lpDesktop; public string lpTitle;
+    public int dwX, dwY, dwXSize, dwYSize, dwXCountChars, dwYCountChars, dwFillAttribute, dwFlags; public short wShowWindow, cbReserved2;
+    public IntPtr lpReserved2, hStdInput, hStdOutput, hStdError; }
+  [StructLayout(LayoutKind.Sequential)]
+  public struct PROCESS_INFORMATION { public IntPtr hProcess, hThread; public int dwProcessId, dwThreadId; }
+  [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern IntPtr CreateDesktop(string name, IntPtr dev, IntPtr mode, uint flags, uint access, IntPtr sa);
+  [DllImport("user32.dll")] public static extern bool CloseDesktop(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool EnumDesktopWindows(IntPtr d, EnumProc f, IntPtr l);
   [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc f, IntPtr l);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
-  public static int Close(uint pid) { int n = 0; EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p); if (p == pid && IsWindowVisible(h)) { PostMessage(h, 0x10, IntPtr.Zero, IntPtr.Zero); n++; } return true; }, IntPtr.Zero); return n; }
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool CreateProcess(string app, string cmd, IntPtr pa, IntPtr ta, bool inherit, uint flags, IntPtr env, string dir, ref STARTUPINFO si, out PROCESS_INFORMATION pi);
+  [DllImport("kernel32.dll")] public static extern bool CloseHandle(IntPtr h);
+  public static IntPtr Desk = IntPtr.Zero; public static string DeskName;
+  public static int Start(string exe, string args, string dir) {
+    DeskName = "mgbatest_" + System.Diagnostics.Process.GetCurrentProcess().Id;
+    Desk = CreateDesktop(DeskName, IntPtr.Zero, IntPtr.Zero, 0, 0x10000000, IntPtr.Zero);
+    if (Desk == IntPtr.Zero) throw new Exception("CreateDesktop failed " + Marshal.GetLastWin32Error());
+    STARTUPINFO si = new STARTUPINFO(); si.cb = Marshal.SizeOf(si); si.lpDesktop = "winsta0\\" + DeskName;
+    PROCESS_INFORMATION pi;
+    if (!CreateProcess(exe, "\"" + exe + "\" " + args, IntPtr.Zero, IntPtr.Zero, false, 0x08000000, IntPtr.Zero, dir, ref si, out pi))
+      throw new Exception("CreateProcess failed " + Marshal.GetLastWin32Error());
+    CloseHandle(pi.hThread); CloseHandle(pi.hProcess); return pi.dwProcessId;
+  }
+  // Ask the app's windows on the hidden desktop to close (flushes Azahar cleanly).
+  public static int Close(uint pid) { int n = 0; if (Desk == IntPtr.Zero) return 0;
+    EnumDesktopWindows(Desk, (h, l) => { uint p; GetWindowThreadProcessId(h, out p); if (p == pid) { PostMessage(h, 0x10, IntPtr.Zero, IntPtr.Zero); n++; } return true; }, IntPtr.Zero); return n; }
+  // Count visible windows of pid on the user's (default) desktop: must stay 0.
+  public static int VisibleOnDefault(uint pid) { int n = 0; EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p); if (p == pid && IsWindowVisible(h)) n++; return true; }, IntPtr.Zero); return n; }
+  public static void EndDesk() { if (Desk != IntPtr.Zero) { CloseDesktop(Desk); Desk = IntPtr.Zero; } }
 }
 '@
 
@@ -81,15 +110,23 @@ function Run-One($v) {
   $log = Join-Path $out 'log.txt'
   Write-Host ("  {0} ..." -f $v.Label)
   $app = Join-Path $bin $v.App
-  $p = Start-Process -FilePath $az -ArgumentList ('"' + $app + '"') -WindowStyle Minimized -PassThru
+  $azPid = [AzWin]::Start($az, ('"' + $app + '"'), $testaz)
+  $p = Get-Process -Id $azPid
+  $script:started += $azPid
   $deadline = (Get-Date).AddSeconds(900)
   $line = $null
-  while ((Get-Date) -lt $deadline) {
-    Start-Sleep -Seconds 2
-    if (Test-Path $log) { $line = Select-String -Path $log -Pattern '^DONE' | Select-Object -First 1 }
-    if ($line -or $p.HasExited) { break }
+  try {
+    while ((Get-Date) -lt $deadline) {
+      Start-Sleep -Seconds 2
+      $vis = [AzWin]::VisibleOnDefault([uint32]$azPid)
+      if ($vis) { $script:visible += $vis; Write-Host "  WARNING: $vis Azahar window(s) visible on the user's desktop" }
+      if (Test-Path $log) { $line = Select-String -Path $log -Pattern '^DONE' | Select-Object -First 1 }
+      if ($line -or $p.HasExited) { break }
+    }
+  } finally {
+    if (-not $p.HasExited) { $null = [AzWin]::Close([uint32]$azPid); if (-not $p.WaitForExit(15000)) { Stop-Process -Id $azPid -Force } }
+    [AzWin]::EndDesk()
   }
-  if (-not $p.HasExited) { $null = [AzWin]::Close([uint32]$p.Id); if (-not $p.WaitForExit(15000)) { Stop-Process -Id $p.Id -Force } }
   Start-Sleep -Seconds 2
   $dest = Join-Path $keep $v.Id
   if (Test-Path $dest) { Remove-Item -Recurse -Force $dest }
@@ -111,10 +148,15 @@ function Frames($dir) {
 if (Get-Process -Name azahar -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $az }) {
   Write-Host 'The test Azahar is running. Close it and run this again.'; exit 1
 }
-$res = @{}
+$script:started = @(); $script:visible = 0
 foreach ($v in $run) {
   try { $null = Run-One $v } catch { Write-Host "  ERROR in $($v.Id): $_ at line $($_.InvocationInfo.ScriptLineNumber)" }
 }
+# Nothing may linger: every Azahar this script started must be gone.
+$left = @($script:started | ForEach-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue })
+if ($left.Count) { $left | Stop-Process -Force; Write-Host "  closed $($left.Count) leftover Azahar process(es)" }
+$cleanup = "cleanup: $($script:started.Count) Azahar runs on a hidden desktop, windows seen on user's desktop: $($script:visible), left running after: $($left.Count)"
+Write-Host $cleanup
 $variants = $all
 if (Test-Path $raCfgBak) { Copy-Item $raCfgBak $raCfg -Force }
 
@@ -146,5 +188,6 @@ foreach ($v in $variants) {
   if ($t) { $lines += ('{0,-42} {1,10:N0} {2}  {3}  [{4}]' -f $v.Label, $t, $pct, $pic, $jit) }
   else { $lines += ('{0,-42} did not finish  [{1}]' -f $v.Label, $jit) }
 }
+$lines += @('', $cleanup)
 $lines | Set-Content (Join-Path $here 'results.txt')
 $lines | ForEach-Object { Write-Host $_ }

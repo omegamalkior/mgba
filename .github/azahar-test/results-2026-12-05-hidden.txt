@@ -1,0 +1,10 @@
+mGBA 3DS dynarec - Azahar test, 2026-12-05 02:38 Metroid Fusion, no input (opening intro cutscene, not gameplay), 2400 GBA frames. Work = 3DS CPU ticks per GBA frame as Azahar counts them, averaged over frames 601-2400 (lower is better). Azahar has no CPU cache model: this is work saved, not real 3DS FPS. 
+Standalone stock (master 190a68d)           5,307,441    0.0% vs stock    [jit none]
+Standalone official 0.10.5                  4,770,406  -10.1% vs stock  frames same as s_stock: 5/5  [jit none]
+Standalone dynarec build, dynarec OFF       5,349,772   +0.8% vs stock  frames same as s_stock: 5/5  [jit off]
+Standalone dynarec build, dynarec ON        4,220,666  -20.5% vs stock  frames same as s_interp: 5/5  [jit on]
+RetroArch stock mGBA core (7a12d6d)         5,329,887    0.0% vs stock    []
+RetroArch dynarec core, dynarec OFF         5,400,320   +1.3% vs stock  frames same as r_stock: 0/5  [core: option disabled running no status Not started]
+RetroArch dynarec core, dynarec ON          4,274,098  -19.8% vs stock  frames same as r_interp: 5/5  [core: option enabled running yes status Active (emulator)]
+
+cleanup: 7 Azahar runs on a hidden desktop, windows seen on user's desktop: 0, left running after: 0
