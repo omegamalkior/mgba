@@ -544,7 +544,23 @@ void GBAVideoSoftwareRendererDrawBackgroundMode0(struct GBAVideoSoftwareRenderer
 	}
 
 	tileX = 0;
-	if (!objwinSlowPath) {
+	/* FLAG_REBLEND only reaches the row from sprites, and any such sprite sets
+	 * forceTarget1 for this scanline, so without it every pixel uses palette. */
+	if (!objwinSlowPath && (palette == renderer->normalPalette || !renderer->forceTarget1)) {
+		if (!(flags & FLAG_TARGET_2)) {
+			if (!background->multipalette) {
+				DRAW_BACKGROUND_MODE_0(16, NoBlend, FAST);
+			} else {
+				DRAW_BACKGROUND_MODE_0(256, NoBlend, FAST);
+			}
+		} else {
+			if (!background->multipalette) {
+				DRAW_BACKGROUND_MODE_0(16, Blend, FAST);
+			} else {
+				DRAW_BACKGROUND_MODE_0(256, Blend, FAST);
+			}
+		}
+	} else if (!objwinSlowPath) {
 		if (!(flags & FLAG_TARGET_2)) {
 			if (!background->multipalette) {
 				DRAW_BACKGROUND_MODE_0(16, NoBlend, NO_OBJWIN);

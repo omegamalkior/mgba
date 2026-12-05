@@ -110,6 +110,15 @@ static inline void _compositeNoBlendNoObjwin(struct GBAVideoSoftwareRenderer* re
 		_composite ## BLEND ## NoObjwin(renderer, &pixel[IDX], color | flags, current); \
 	}
 
+/* No object window and a single palette in use (no highlight, no variant):
+ * the reblend palette choice of COMPOSITE_*_NO_OBJWIN always picks the same
+ * table, so skip that test. */
+#define COMPOSITE_16_FAST(BLEND, IDX) \
+	_composite ## BLEND ## NoObjwin(renderer, &pixel[IDX], palette[paletteData | pixelData] | flags, current);
+
+#define COMPOSITE_256_FAST(BLEND, IDX) \
+	_composite ## BLEND ## NoObjwin(renderer, &pixel[IDX], palette[pixelData] | flags, current);
+
 #define COMPOSITE_256_OBJWIN(BLEND, IDX) \
 	if (background->objwinForceEnable || (!(current & FLAG_OBJWIN)) == background->objwinOnly) { \
 		unsigned color; \
@@ -138,17 +147,21 @@ static inline void _compositeNoBlendNoObjwin(struct GBAVideoSoftwareRenderer* re
 
 #define BACKGROUND_DRAW_PIXEL_16(BLEND, OBJWIN, IDX) \
 	pixelData = tileData & 0xF; \
-	current = pixel[IDX]; \
-	if (pixelData && IS_WRITABLE(current)) { \
-		COMPOSITE_16_ ## OBJWIN (BLEND, IDX); \
+	if (pixelData) { \
+		current = pixel[IDX]; \
+		if (IS_WRITABLE(current)) { \
+			COMPOSITE_16_ ## OBJWIN (BLEND, IDX); \
+		} \
 	} \
 	tileData >>= 4;
 
 #define BACKGROUND_DRAW_PIXEL_256(BLEND, OBJWIN, IDX) \
 	pixelData = tileData & 0xFF; \
-	current = pixel[IDX]; \
-	if (pixelData && IS_WRITABLE(current)) { \
-		COMPOSITE_256_ ## OBJWIN (BLEND, IDX); \
+	if (pixelData) { \
+		current = pixel[IDX]; \
+		if (IS_WRITABLE(current)) { \
+			COMPOSITE_256_ ## OBJWIN (BLEND, IDX); \
+		} \
 	} \
 	tileData >>= 8;
 
