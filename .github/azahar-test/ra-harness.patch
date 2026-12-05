@@ -1,0 +1,369 @@
+diff --git a/Makefile.ctr b/Makefile.ctr
+index 5e87d2c01d..720227b28a 100644
+--- a/Makefile.ctr
++++ b/Makefile.ctr
+@@ -204,6 +204,15 @@ endif
+ 
+ 
+ CFLAGS += -DRARCH_INTERNAL -DRARCH_CONSOLE
++ifeq ($(GPSP_AZAHAR_TEST), 1)
++DEFINES += -DGPSP_AZAHAR_TEST -DGPSP_AZAHAR_DISPLAY -DGPSP_TEST_VARIANT=\"$(GPSP_TEST_VARIANT)\"
++endif
++ifeq ($(HW_TIMING), 1)
++DEFINES += -DGPSP_AZAHAR_TEST -DGPSP_TEST_VARIANT=\"$(GPSP_TEST_VARIANT)\"
++endif
++ifeq ($(GPSP_AZAHAR_PLAY), 1)
++DEFINES += -DGPSP_AZAHAR_DISPLAY -DGPSP_BOOT_CONTENT=\"$(GPSP_BOOT_CONTENT)\"
++endif
+ CFLAGS += -DHAVE_FILTERS_BUILTIN $(DEFINES)
+ CFLAGS += -DHAVE_ONLINE_UPDATER -DHAVE_UPDATE_CORES -DHAVE_UPDATE_CORE_INFO
+ 
+diff --git a/gfx/drivers/ctr_gfx.c b/gfx/drivers/ctr_gfx.c
+index b26f284ded..da9cd731ae 100644
+--- a/gfx/drivers/ctr_gfx.c
++++ b/gfx/drivers/ctr_gfx.c
+@@ -2508,6 +2508,165 @@ static void ctr_ui_layers(ctr_video_t *ctr, video_frame_info_t *video_info,
+          font_driver_render_msg(ctr, msg, strlen(msg), NULL, NULL);
+    }
+ }
++#ifdef GPSP_AZAHAR_TEST
++#include <sys/stat.h>
++/* Test-only instrumentation (Azahar gpSP comparison). Times retro_run in
++ * emulated ARM11 ticks and dumps some frames to the SD card. */
++#ifndef GPSP_TEST_VARIANT
++#define GPSP_TEST_VARIANT "unknown"
++#endif
++#define GAT_DIR "sdmc:/retroarch/e2e/out_" GPSP_TEST_VARIANT
++#define GAT_LAST_FRAME 2400
++static FILE *gat_log         = NULL;
++static u64 gat_t0            = 0;
++static u64 gat_win_run       = 0;
++static u64 gat_total_run     = 0;
++static u64 gat_win_start     = 0;
++static u64 gat_measure_run   = 0;
++static unsigned gat_frames   = 0;
++static bool gat_done         = false;
++static bool gat_in_run       = false;
++static unsigned gat_cb_depth = 0;
++static u64 gat_cb_t0         = 0;
++static u64 gat_win_cb        = 0;
++static u64 gat_total_cb      = 0;
++static u64 gat_measure_cb    = 0;
++
++void gat_cb_begin(void)
++{
++   if (gat_in_run && gat_cb_depth++ == 0)
++      gat_cb_t0 = svcGetSystemTick();
++}
++
++void gat_cb_end(void)
++{
++   u64 d;
++   if (!gat_in_run || !gat_cb_depth || --gat_cb_depth)
++      return;
++   d             = svcGetSystemTick() - gat_cb_t0;
++   gat_win_cb   += d;
++   gat_total_cb += d;
++   if (gat_frames >= 600)
++      gat_measure_cb += d;
++}
++
++void gat_run_begin(void)
++{
++   if (!gat_log && !gat_done)
++   {
++      mkdir("sdmc:/retroarch/e2e", 0777);
++      mkdir(GAT_DIR, 0777);
++      gat_log = fopen(GAT_DIR "/log.txt", "w");
++      if (gat_log)
++      {
++         fprintf(gat_log, "variant %s\n", GPSP_TEST_VARIANT);
++         fflush(gat_log);
++      }
++      gat_win_start = svcGetSystemTick();
++   }
++   gat_cb_depth = 0;
++   gat_in_run   = true;
++   gat_t0       = svcGetSystemTick();
++}
++
++void gat_run_end(void)
++{
++   u64 d = svcGetSystemTick() - gat_t0;
++   gat_in_run = false;
++   if (gat_done || !gat_log)
++      return;
++   gat_frames++;
++   gat_win_run   += d;
++   gat_total_run += d;
++   /* The first 10 seconds include translation of new code */
++   if (gat_frames > 600)
++      gat_measure_run += d;
++   if ((gat_frames % 60) == 0)
++   {
++      u64 now = svcGetSystemTick();
++      fprintf(gat_log, "frame %u run_ticks_per_frame %llu core_ticks_per_frame %llu window_ticks %llu\n",
++            gat_frames, (unsigned long long)(gat_win_run / 60),
++            (unsigned long long)((gat_win_run - gat_win_cb) / 60),
++            (unsigned long long)(now - gat_win_start));
++      fflush(gat_log);
++      gat_win_run   = 0;
++      gat_win_cb    = 0;
++      gat_win_start = now;
++   }
++   if (gat_frames == GAT_LAST_FRAME)
++   {
++      fprintf(gat_log, "DONE frames %u avg_core_ticks_per_frame_after_600 %llu avg_core_all %llu avg_run_ticks_per_frame_after_600 %llu\n",
++            gat_frames,
++            (unsigned long long)((gat_measure_run - gat_measure_cb) / (GAT_LAST_FRAME - 600)),
++            (unsigned long long)((gat_total_run - gat_total_cb) / gat_frames),
++            (unsigned long long)(gat_measure_run / (GAT_LAST_FRAME - 600)));
++      fclose(gat_log);
++      gat_log  = NULL;
++      gat_done = true;
++   }
++}
++
++static void gat_dump_frame(const void *frame, unsigned width,
++      unsigned height, unsigned pitch)
++{
++   char name[128];
++   FILE *f;
++   unsigned y;
++   if (gat_done || !frame || frame == RETRO_HW_FRAME_BUFFER_VALID)
++      return;
++   if (     gat_frames != 300  && gat_frames != 900
++         && gat_frames != 1500 && gat_frames != 2100
++         && gat_frames != 2399)
++      return;
++   snprintf(name, sizeof(name), GAT_DIR "/f%u_%ux%u.raw",
++         gat_frames, width, height);
++   if (!(f = fopen(name, "wb")))
++      return;
++   for (y = 0; y < height; y++)
++      fwrite((const u8*)frame + y * pitch, 2, width, f);
++   fclose(f);
++}
++#endif
++
++#ifdef GPSP_AZAHAR_DISPLAY
++/* Azahar shows the GPU-drawn picture as black, so draw the RGB565 core
++ * frame into the 400x240 top framebuffer (columns of 240 BGR8 pixels,
++ * bottom to top) with the CPU, scaled to full height. */
++static void gat_blit_top(u8 *fb, const void *frame, unsigned width,
++      unsigned height, unsigned pitch)
++{
++   unsigned x, y;
++   unsigned out_w = width * 240 / height;
++   unsigned x0;
++   if (out_w > 400)
++      out_w = 400;
++   x0 = (400 - out_w) / 2;
++   for (x = 0; x < 400; x++)
++   {
++      u8 *col = fb + x * 240 * 3;
++      unsigned sx;
++      if (x < x0 || x >= x0 + out_w)
++      {
++         memset(col, 0, 240 * 3);
++         continue;
++      }
++      sx = (x - x0) * width / out_w;
++      for (y = 0; y < 240; y++)
++      {
++         u16 p = ((const u16*)((const u8*)frame
++                  + (y * height / 240) * pitch))[sx];
++         u8 *o = col + (239 - y) * 3;
++         u8 r  = (p >> 11) & 0x1F;
++         u8 g  = (p >> 5)  & 0x3F;
++         u8 b  =  p        & 0x1F;
++         o[0]  = (b << 3) | (b >> 2);
++         o[1]  = (g << 2) | (g >> 4);
++         o[2]  = (r << 3) | (r >> 2);
++      }
++   }
++   GSPGPU_FlushDataCache(fb, 400 * 240 * 3);
++}
++#endif
+ 
+ static bool ctr_frame(void* data, const void* frame,
+       unsigned dims,
+@@ -2535,6 +2694,12 @@ static bool ctr_frame(void* data, const void* frame,
+    bool lcd_bottom                = false;
+    bool views                     = false;
+    uint32_t flags                 = runloop_get_flags();
++#ifdef GPSP_AZAHAR_DISPLAY
++   bool gat_cpu_top               = false;
++#endif
++#ifdef GPSP_AZAHAR_TEST
++   gat_dump_frame(frame, width, height, pitch);
++#endif
+ 
+    if (!width || !height || !settings)
+    {
+@@ -2920,12 +3085,29 @@ static bool ctr_frame(void* data, const void* frame,
+    GPU_Finalize();
+    ctrGuFlushAndRun(true);
+ 
++#ifdef GPSP_AZAHAR_DISPLAY
++   gat_cpu_top = frame && frame != RETRO_HW_FRAME_BUFFER_VALID
++         && !ctr->rgb32 && width && height
++         && ctr->video_mode != CTR_VIDEO_MODE_2D_800X240;
++   if (gat_cpu_top)
++   {
++      gat_blit_top(gfxTopLeftFramebuffers[ctr->current_buffer_top],
++            frame, width, height, pitch);
++      if (ctr->enable_3d)
++         gat_blit_top(gfxTopRightFramebuffers[ctr->current_buffer_top],
++               frame, width, height, pitch);
++   }
++   else
++#endif
+    ctrGuDisplayTransfer(true, ctr->drawbuffers.top.left,
+                         240,
+                         ctr->video_mode == CTR_VIDEO_MODE_2D_800X240 ? 800 : 400,
+                         CTRGU_RGBA8,
+                         gfxTopLeftFramebuffers[ctr->current_buffer_top], 240, CTRGU_RGB8, CTRGU_MULTISAMPLE_NONE);
+ 
++#ifdef GPSP_AZAHAR_DISPLAY
++   if (!gat_cpu_top)
++#endif
+    if ((ctr->video_mode == CTR_VIDEO_MODE_2D_400X240) || (ctr->video_mode == CTR_VIDEO_MODE_3D))
+       ctrGuDisplayTransfer(
+             true,
+@@ -3065,6 +3247,11 @@ static bool ctr_frame(void* data, const void* frame,
+ 
+    ctr->p3d_event_pending       = true;
+    ctr->ppf_event_pending       = true;
++#ifdef GPSP_AZAHAR_DISPLAY
++   /* No display transfer was issued, so no PPF event will come. */
++   if (gat_cpu_top && !ctr->refresh_bottom_menu)
++      ctr->ppf_event_pending    = false;
++#endif
+    ctr->refresh_bottom_menu     = false;
+ 
+    return true;
+diff --git a/retroarch.c b/retroarch.c
+index 54596a8810..b683197c32 100644
+--- a/retroarch.c
++++ b/retroarch.c
+@@ -7702,6 +7702,43 @@ int main(int argc, char *argv[])
+    if (argc == 2 && winusb_bind_command(argv[1], &ret))
+       return ret;
+ #endif
++#ifdef GPSP_AZAHAR_TEST
++   /* Test-only: load the content listed in autoload.txt */
++   if (argc <= 1)
++   {
++      static char gat_path[512];
++      static char *gat_argv[3];
++      FILE *f = fopen("sdmc:/retroarch/e2e/autoload.txt", "r");
++      if (f)
++      {
++         if (fgets(gat_path, sizeof(gat_path), f))
++         {
++            size_t len = strlen(gat_path);
++            while (len && (gat_path[len - 1] == '\n'
++                     || gat_path[len - 1] == '\r'))
++               gat_path[--len] = '\0';
++            gat_argv[0] = (char*)"sdmc:/retroarch/retroarch.3dsx";
++            gat_argv[1] = gat_path;
++            gat_argv[2] = NULL;
++            argc        = 2;
++            argv        = gat_argv;
++         }
++         fclose(f);
++      }
++   }
++#endif
++#ifdef GPSP_BOOT_CONTENT
++   /* Boot straight into one game */
++   if (argc <= 1)
++   {
++      static char *boot_argv[3];
++      boot_argv[0] = (char*)"sdmc:/retroarch/retroarch.3dsx";
++      boot_argv[1] = (char*)GPSP_BOOT_CONTENT;
++      boot_argv[2] = NULL;
++      argc         = 2;
++      argv         = boot_argv;
++   }
++#endif
+ #if defined(_3DS) && defined(RA_FORWARD_CONTENT)
+    /* Forwarder builds: boot straight into one piece of content
+     * (set at build time with -DRA_FORWARD_CONTENT="\"sdmc:/path\"") */
+diff --git a/runloop.c b/runloop.c
+index 10d045c3b5..a6caa742b3 100644
+--- a/runloop.c
++++ b/runloop.c
+@@ -6973,6 +6973,38 @@ static void core_input_state_poll_maybe(void)
+  * Initializes libretro callbacks, and binds the libretro callbacks
+  * to default callback functions.
+  **/
++#ifdef GPSP_AZAHAR_TEST
++extern void gat_cb_begin(void);
++extern void gat_cb_end(void);
++
++static void gat_video_frame(const void *data, unsigned width,
++      unsigned height, size_t pitch)
++{
++   gat_cb_begin();
++   video_driver_frame(data, width, height, pitch);
++   gat_cb_end();
++}
++
++static size_t gat_sample_batch(const int16_t *data, size_t frames)
++{
++   size_t ret;
++   gat_cb_begin();
++   ret = audio_driver_sample_batch(data, frames);
++   gat_cb_end();
++   return ret;
++}
++
++static void gat_sample(int16_t left, int16_t right)
++{
++   gat_cb_begin();
++   audio_driver_sample(left, right);
++   gat_cb_end();
++}
++#define video_driver_frame        gat_video_frame
++#define audio_driver_sample_batch gat_sample_batch
++#define audio_driver_sample       gat_sample
++#endif
++
+ static void core_init_libretro_cbs(runloop_state_t *runloop_st,
+       struct retro_callbacks *cbs)
+ {
+@@ -11349,6 +11381,11 @@ bool core_set_default_callbacks(void *data)
+ 
+    return true;
+ }
++#ifdef GPSP_AZAHAR_TEST
++#undef video_driver_frame
++#undef audio_driver_sample_batch
++#undef audio_driver_sample
++#endif
+ 
+ #ifdef HAVE_NETWORKING
+ /**
+@@ -11851,8 +11888,20 @@ bool core_run(void)
+       /* One GL context handed between the threads: the core's for the
+        * frame, the video thread's between frames. */
+       video_thread_core_context_take();
++#endif
++#ifdef GPSP_AZAHAR_TEST
++      {
++         extern void gat_run_begin(void);
++         gat_run_begin();
++      }
+ #endif
+       current_core->retro_run();
++#ifdef GPSP_AZAHAR_TEST
++      {
++         extern void gat_run_end(void);
++         gat_run_end();
++      }
++#endif
+ #ifdef HAVE_THREADS
+       video_thread_core_context_release();
+ #endif

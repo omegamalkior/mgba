@@ -1,0 +1,103 @@
+name: 3DS Azahar test builds (mGBA dynarec)
+# Test only: builds instrumented mGBA 3DS apps and RetroArch cores to compare
+# the dynarec with stock mGBA in Azahar, plus the release RetroArch core CIA.
+on:
+  push:
+    branches: [ci/azahar-test]
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  STOCK_SHA: 190a68d6095d6d9ce71f0bf56a359d5db5589cfc
+  DYN_SHA: f0b3e55b48ad89e6e9eafa98c86287cc3e2e138e
+  RA_REPO: omegamalkior/RetroArch
+  RA_BRANCH: mgba-dynarec-3ds-2
+jobs:
+  standalone:
+    runs-on: ubuntu-latest
+    container: devkitpro/devkitarm:latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: stock, repo: mgba-emu/mgba, ref: '190a68d6095d6d9ce71f0bf56a359d5db5589cfc'}
+          - {name: v0105, repo: mgba-emu/mgba, ref: '0.10.5'}
+          - {name: dyn, repo: omegamalkior/mgba, ref: 'f0b3e55b48ad89e6e9eafa98c86287cc3e2e138e'}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: w
+      - name: Build mgba_test_${{ matrix.name }}.3dsx
+        run: |
+          command -v python3 || (apt-get update -qq && apt-get install -y -qq python3 >/dev/null)
+          git init -q src && cd src
+          git remote add origin https://github.com/${{ matrix.repo }}
+          git fetch -q --depth 1 origin ${{ matrix.ref }} && git checkout -q FETCH_HEAD
+          python3 ../w/.github/azahar-test/hook.py .
+          mkdir b && cd b
+          cmake .. -DCMAKE_TOOLCHAIN_FILE=../src/platform/3ds/CMakeToolchain.txt -DCMAKE_BUILD_TYPE=Release >../../cmake.log 2>&1 || (tail -40 ../../cmake.log; exit 1)
+          make -j4 >../../make.log 2>&1 || (grep -E 'error|Error' ../../make.log | head -40; tail -30 ../../make.log; exit 1)
+          mkdir -p $GITHUB_WORKSPACE/out
+          cp "$(find . -name 'mgba.3dsx' | head -1)" $GITHUB_WORKSPACE/out/mgba_test_${{ matrix.name }}.3dsx
+          ls -la $GITHUB_WORKSPACE/out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: standalone-${{ matrix.name }}
+          path: out/
+
+  retroarch:
+    runs-on: ubuntu-latest
+    container: devkitpro/devkitarm:latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: test_stock, repo: mgba-emu/mgba, sha: '190a68d6095d6d9ce71f0bf56a359d5db5589cfc', core: mgba, kind: test}
+          - {name: test_dyn, repo: omegamalkior/mgba, sha: 'f0b3e55b48ad89e6e9eafa98c86287cc3e2e138e', core: mgba_dynarec, kind: test}
+          - {name: release, repo: omegamalkior/mgba, sha: 'f0b3e55b48ad89e6e9eafa98c86287cc3e2e138e', core: mgba_dynarec, kind: release}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: w
+      - name: Sources
+        run: |
+          command -v python3 || (apt-get update -qq && apt-get install -y -qq python3 >/dev/null)
+          git init -q core && git -C core remote add origin https://github.com/${{ matrix.repo }}
+          git -C core fetch -q --depth 1 origin ${{ matrix.sha }} && git -C core checkout -q FETCH_HEAD
+          git clone -q --depth 1 -b $RA_BRANCH https://github.com/$RA_REPO ra
+          echo "RA $(git -C ra log -1 --format='%H %cd')" > info.txt
+          echo "mgba ${{ matrix.sha }}" >> info.txt
+          cat info.txt
+      - name: Build core
+        run: |
+          export CTRULIB=$DEVKITPRO/libctru
+          if [ "${{ matrix.kind }}" = test ] && [ "${{ matrix.core }}" = mgba_dynarec ]; then python3 w/.github/azahar-test/lr_status.py core; fi
+          cd core && mkdir b && cd b
+          ( cmake .. -DCMAKE_TOOLCHAIN_FILE=../src/platform/3ds/CMakeToolchain.txt -DBUILD_LIBRETRO=ON -DLIBRETRO_STATIC=ON -DSKIP_LIBRARY=ON -DBUILD_QT=OFF -DBUILD_SDL=OFF -DUSE_ZLIB=OFF -DUSE_MINIZIP=OFF -DUSE_PNG=OFF -DUSE_LIBZIP=OFF -DUSE_SQLITE3=OFF -DUSE_ELF=OFF -DUSE_LZMA=OFF -DCMAKE_BUILD_TYPE=Release && make -j4 mgba_libretro ) >../../core.log 2>&1 || (grep -E 'error' ../../core.log | head -30; tail -30 ../../core.log; exit 1)
+          cp "$(find . -name 'mgba_libretro*.a' | head -1)" $GITHUB_WORKSPACE/ra/libretro_ctr.a
+      - name: Build RetroArch
+        run: |
+          cd ra && chmod +x pkg/ctr/tools/*-linux || true
+          mkdir -p $GITHUB_WORKSPACE/out
+          if [ "${{ matrix.kind }}" = test ]; then
+            git apply -v $GITHUB_WORKSPACE/w/.github/azahar-test/ra-harness.patch
+            make -f Makefile.ctr LIBRETRO=${{ matrix.core }} GPSP_AZAHAR_TEST=1 GPSP_TEST_VARIANT=${{ matrix.name }} -j4 >../ra.log 2>&1 || (grep -E 'error' ../ra.log | head -30; tail -30 ../ra.log; exit 1)
+            cp retroarch_3ds.3dsx $GITHUB_WORKSPACE/out/ra_${{ matrix.name }}.3dsx
+          else
+            make -f Makefile.ctr LIBRETRO=${{ matrix.core }} -j4 >../ra.log 2>&1 || (grep -E 'error' ../ra.log | head -30; tail -30 ../ra.log; exit 1)
+            cp retroarch_3ds.cia $GITHUB_WORKSPACE/out/mgba_dynarec_libretro.cia
+            cp retroarch_3ds.3dsx $GITHUB_WORKSPACE/out/mgba_dynarec_libretro.3dsx
+            cp retroarch_3ds.smdh $GITHUB_WORKSPACE/out/mgba_dynarec_libretro.smdh || true
+            # Fusion forwarder for Azahar (boots straight into the game)
+            echo '#define RA_FORWARD_CONTENT "sdmc:/retroarch/e2e/Metroid Fusion.gba"' > $GITHUB_WORKSPACE/fwd.h
+            find . \( -name 'griffin*.o' -o -name 'retroarch.o' -o -name 'retroarch.depend' \) -print -delete
+            echo 'CFLAGS += -include $(FWD_H)' >> Makefile.ctr
+            make -f Makefile.ctr LIBRETRO=${{ matrix.core }} FWD_H=$GITHUB_WORKSPACE/fwd.h -j4 retroarch_3ds.3dsx >../ra_fwd.log 2>&1 || (grep -E 'error' ../ra_fwd.log | head -30; tail -30 ../ra_fwd.log; exit 1)
+            cp retroarch_3ds.3dsx "$GITHUB_WORKSPACE/out/Metroid Fusion (RetroArch mGBA).3dsx"
+          fi
+          cp ../info.txt $GITHUB_WORKSPACE/out/ra_${{ matrix.name }}_info.txt
+          ls -la $GITHUB_WORKSPACE/out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: retroarch-${{ matrix.name }}
+          path: out/
