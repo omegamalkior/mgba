@@ -1,0 +1,62 @@
+mGBA 3DS dynarec - estimated real-3DS FPS (2026-12-05)
+=====================================================
+ESTIMATE, NOT MEASURED. No real 3DS was available. A real 3DS run is the
+only way to turn these ranges into one number.
+
+Scene: Metroid Fusion opening intro cutscene, no input (same runs as results.txt).
+Only the emulator core is counted (mGBA runFrame / RetroArch retro_run). Real
+FPS will be a bit lower: the frontend, audio and screen upload come on top.
+
+How
+---
+1. Azahar's tick counter counts emulated instructions: 1 tick = 1 instruction
+   at the 100% CPU clock setting (checked in Azahar source, core_timing.cpp;
+   the test Azahar uses 100%). Azahar has no cache or pipeline model, and no
+   setting adds one, so no Azahar setting gives real speed.
+2. Real 3DS cycles = instructions x k. The CPU runs 268,111,856 cycles/s on
+   Old 3DS and 804 MHz on New 3DS (with 2 MB L2 cache).
+3. k is bounded by anchors:
+   - Low, k ~= 1.4: the ARM11 simulator used for gpSP (armemu) gives
+     1.37 cycles per instruction on the Fusion intro (gpSP benchmarks).
+   - High, k <= ~2.7: gpSP (1.63 M instructions per frame here) is reported to run
+     at full speed on Old 3DS (gpsp-3d README, GBAtemp users), so
+     268.1 M / (60 x 1.63 M) = 2.76 at most.
+   - Check: mGBA's developer says Old 3DS/2DS is too slow for mGBA, and
+     0.10.5 is "stop motion" on a 2DS (mgba issues #3498, #2460). Every k in
+     1.4-2.7 puts stock mGBA well under 60 on Old 3DS, which is consistent.
+   Ranges below use k = 1.4 (best case) to 2.5 (likely worst case); mid = 1.9.
+
+Estimated FPS, core only (GBA full speed = 59.7)
+------------------------------------------------
+Build                        Instr/frame   Old 3DS range   Old 3DS mid   New 3DS
+Standalone stock (master)       5.31 M        20 - 36          27        full speed (61-108 uncapped)
+Standalone official 0.10.5      4.77 M        22 - 40          30        full speed (67-120)
+Standalone dynarec, OFF         5.35 M        20 - 36          26        full speed (60-107)
+Standalone dynarec, ON          4.22 M        25 - 45          33        full speed (76-136)
+RetroArch stock mGBA core       5.33 M        20 - 36          27        full speed (60-108)
+RetroArch dynarec core, ON      4.27 M        25 - 45          33        full speed (75-134)
+gpSP stock (reference)          1.63 M        full speed       full      full speed
+
+What it means
+- Old 3DS: the dynarec lifts this scene from ~27 to ~33 FPS (about +25%),
+  still well under full speed. Range 25-45 FPS.
+- New 3DS: every build runs this scene at full speed. The dynarec gives about
+  25% more headroom for heavier scenes and games.
+
+Caveats
+- k is not the same for the interpreter and dynarec code. The interpreter's
+  indirect-branch dispatch is costly on the ARM11 (no indirect-branch
+  predictor), so the real dynarec gain may be larger than the 20% work saved.
+  Generated code also adds instruction-cache pressure. This is not measured.
+- The dynarec's real-hardware memory path (svcControlProcessMemory) has
+  never run; these numbers assume it works.
+- Intro cutscene only, not gameplay. Heavier scenes will be slower.
+- The New 3DS figures assume the same k; the L2 cache helps, but memory
+  costs more cycles at 804 MHz.
+
+Sources
+- Azahar source: src/core/core_timing.cpp (AddTicks, cpu_clock_scale)
+- gpSP armemu: gpSP Optimization Round 2\gpsp-benchmarks-round2.txt
+- https://github.com/bheppe/gpsp-3d (gpSP full speed on Old 3DS)
+- https://gbatemp.net/threads/retroarch-is-now-king.560652/ (Old 3DS gpSP with dynarec)
+- https://github.com/mgba-emu/mgba/issues/3498 , https://github.com/mgba-emu/mgba/issues/2460
