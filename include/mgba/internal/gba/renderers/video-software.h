@@ -132,6 +132,9 @@ struct GBAVideoSoftwareRenderer {
 	struct GBAVideoSoftwareBackground bg[4];
 
 	bool forceTarget1;
+	/* Columns of spriteLayer written since it was last cleared */
+	int spriteLayerStart;
+	int spriteLayerEnd;
 	bool oamDirty;
 	int oamMax;
 	struct GBAVideoRendererSprite sprites[128];

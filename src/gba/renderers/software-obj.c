@@ -237,6 +237,12 @@ int GBAVideoSoftwareRendererPreprocessSprite(struct GBAVideoSoftwareRenderer* re
 				condition += mosaicH - (condition % mosaicH);
 			}
 		}
+		if (outX < renderer->spriteLayerStart) {
+			renderer->spriteLayerStart = outX;
+		}
+		if (condition > renderer->spriteLayerEnd) {
+			renderer->spriteLayerEnd = condition;
+		}
 
 		int xAccum = mat.a * (inX - 1 - (totalWidth >> 1)) + mat.b * (inY - (totalHeight >> 1)) + (width << 7);
 		int yAccum = mat.c * (inX - 1 - (totalWidth >> 1)) + mat.d * (inY - (totalHeight >> 1)) + (height << 7);
@@ -324,6 +330,12 @@ int GBAVideoSoftwareRendererPreprocessSprite(struct GBAVideoSoftwareRenderer* re
 				condition += mosaicH - (condition % mosaicH);
 			}
 		}
+		if (outX < renderer->spriteLayerStart) {
+			renderer->spriteLayerStart = outX;
+		}
+		if (condition > renderer->spriteLayerEnd) {
+			renderer->spriteLayerEnd = condition;
+		}
 		if ((int) GBAObjAttributesAGetY(sprite->a) + height - 256 >= 0) {
 			inY += 256;
 		}
@@ -377,7 +389,19 @@ int GBAVideoSoftwareRendererPreprocessSprite(struct GBAVideoSoftwareRenderer* re
 
 void GBAVideoSoftwareRendererPostprocessSprite(struct GBAVideoSoftwareRenderer* renderer, unsigned priority) {
 	int x;
-	uint32_t* pixel = &renderer->row[renderer->start];
+	/* Columns outside the written span are FLAG_UNWRITTEN and never composite */
+	int start = renderer->start;
+	int end = renderer->end;
+	if (start < renderer->spriteLayerStart) {
+		start = renderer->spriteLayerStart;
+	}
+	if (end > renderer->spriteLayerEnd) {
+		end = renderer->spriteLayerEnd;
+	}
+	if (start >= end) {
+		return;
+	}
+	uint32_t* pixel = &renderer->row[start];
 	uint32_t flags = FLAG_TARGET_2 * renderer->target2Obj;
 
 	int objwinSlowPath = GBARegisterDISPCNTIsObjwinEnable(renderer->dispcnt);
@@ -391,7 +415,7 @@ void GBAVideoSoftwareRendererPostprocessSprite(struct GBAVideoSoftwareRenderer* 
 		}
 
 		if (objwinDisable) {
-			for (x = renderer->start; x < renderer->end; ++x, ++pixel) {
+			for (x = start; x < end; ++x, ++pixel) {
 				uint32_t color = renderer->spriteLayer[x] & ~FLAG_OBJWIN;
 				uint32_t current = *pixel;
 				if ((color & FLAG_UNWRITTEN) != FLAG_UNWRITTEN && !(current & FLAG_OBJWIN) && (color & FLAG_PRIORITY) >> OFFSET_PRIORITY == priority) {
@@ -400,7 +424,7 @@ void GBAVideoSoftwareRendererPostprocessSprite(struct GBAVideoSoftwareRenderer* 
 			}
 			return;
 		} else if (objwinOnly) {
-			for (x = renderer->start; x < renderer->end; ++x, ++pixel) {
+			for (x = start; x < end; ++x, ++pixel) {
 				uint32_t color = renderer->spriteLayer[x] & ~FLAG_OBJWIN;
 				uint32_t current = *pixel;
 				if ((color & FLAG_UNWRITTEN) != FLAG_UNWRITTEN && (current & FLAG_OBJWIN) && (color & FLAG_PRIORITY) >> OFFSET_PRIORITY == priority) {
@@ -409,7 +433,7 @@ void GBAVideoSoftwareRendererPostprocessSprite(struct GBAVideoSoftwareRenderer* 
 			}
 			return;
 		} else {
-			for (x = renderer->start; x < renderer->end; ++x, ++pixel) {
+			for (x = start; x < end; ++x, ++pixel) {
 				uint32_t color = renderer->spriteLayer[x] & ~FLAG_OBJWIN;
 				uint32_t current = *pixel;
 				if ((color & FLAG_UNWRITTEN) != FLAG_UNWRITTEN && (color & FLAG_PRIORITY) >> OFFSET_PRIORITY == priority) {
@@ -421,7 +445,7 @@ void GBAVideoSoftwareRendererPostprocessSprite(struct GBAVideoSoftwareRenderer* 
 	} else if (!GBAWindowControlIsObjEnable(renderer->currentWindow.packed)) {
 		return;
 	}
-	for (x = renderer->start; x < renderer->end; ++x, ++pixel) {
+	for (x = start; x < end; ++x, ++pixel) {
 		uint32_t color = renderer->spriteLayer[x] & ~FLAG_OBJWIN;
 		uint32_t current = *pixel;
 		if ((color & FLAG_UNWRITTEN) != FLAG_UNWRITTEN && (color & FLAG_PRIORITY) >> OFFSET_PRIORITY == priority) {

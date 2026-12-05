@@ -110,6 +110,9 @@ static void GBAVideoSoftwareRendererReset(struct GBAVideoRenderer* renderer) {
 	int i;
 
 	softwareRenderer->dispcnt = 0x0080;
+	// Clear the whole sprite layer on the next scanline
+	softwareRenderer->spriteLayerStart = 0;
+	softwareRenderer->spriteLayerEnd = GBA_VIDEO_HORIZONTAL_PIXELS;
 
 	softwareRenderer->target1Obj = 0;
 	softwareRenderer->target1Bd = 0;
@@ -893,12 +896,15 @@ void GBAVideoSoftwareRendererStepWindow(struct GBAVideoSoftwareRenderer* softwar
 
 void GBAVideoSoftwareRendererPreprocessBuffer(struct GBAVideoSoftwareRenderer* softwareRenderer) {
 	int x;
-	for (x = 0; x < GBA_VIDEO_HORIZONTAL_PIXELS; x += 4) {
-		softwareRenderer->spriteLayer[x] = FLAG_UNWRITTEN;
-		softwareRenderer->spriteLayer[x + 1] = FLAG_UNWRITTEN;
-		softwareRenderer->spriteLayer[x + 2] = FLAG_UNWRITTEN;
-		softwareRenderer->spriteLayer[x + 3] = FLAG_UNWRITTEN;
+	int spriteEnd = softwareRenderer->spriteLayerEnd;
+	if (spriteEnd > GBA_VIDEO_HORIZONTAL_PIXELS) {
+		spriteEnd = GBA_VIDEO_HORIZONTAL_PIXELS;
 	}
+	for (x = softwareRenderer->spriteLayerStart; x < spriteEnd; ++x) {
+		softwareRenderer->spriteLayer[x] = FLAG_UNWRITTEN;
+	}
+	softwareRenderer->spriteLayerStart = GBA_VIDEO_HORIZONTAL_PIXELS;
+	softwareRenderer->spriteLayerEnd = 0;
 
 	softwareRenderer->windows[0].endX = GBA_VIDEO_HORIZONTAL_PIXELS;
 	softwareRenderer->nWindows = 1;
