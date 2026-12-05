@@ -1,5 +1,5 @@
 # mGBA 3DS dynarec - speed and picture test in the separate test Azahar.
-# Runs Metroid Fusion (no input, attract demo) for 2400 GBA frames in each test
+# Runs Metroid Fusion (no input: the opening intro cutscene plays, not gameplay) for 2400 GBA frames in each test
 # build, records 3DS CPU work per frame as Azahar counts it, and checks the saved
 # frames against the interpreter / stock builds. Writes results.txt here.
 # Never touches the main Azahar (Documents\3DS\Azahar): it only starts and stops
@@ -119,7 +119,7 @@ $variants = $all
 if (Test-Path $raCfgBak) { Copy-Item $raCfgBak $raCfg -Force }
 
 $lines = @('mGBA 3DS dynarec - Azahar test, ' + (Get-Date -Format 'yyyy-MM-dd HH:mm'),
-  'Metroid Fusion, no input (attract demo), 2400 GBA frames. Work = 3DS CPU ticks per GBA frame as Azahar counts them,',
+  'Metroid Fusion, no input (opening intro cutscene, not gameplay), 2400 GBA frames. Work = 3DS CPU ticks per GBA frame as Azahar counts them,',
   'averaged over frames 601-2400 (lower is better). Azahar has no CPU cache model: this is work saved, not real 3DS FPS.', '')
 $compare = @{ 's_stock' = $null; 's_v0105' = 's_stock'; 's_interp' = 's_stock'; 's_dyn' = 's_interp';
               'r_stock' = $null; 'r_interp' = 'r_stock'; 'r_dyn' = 'r_interp' }
