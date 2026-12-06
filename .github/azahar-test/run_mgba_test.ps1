@@ -168,7 +168,7 @@ if (Test-Path $raCfgBak) { Copy-Item $raCfgBak $raCfg -Force }
 $lines = @('mGBA 3DS dynarec - Azahar test, ' + (Get-Date -Format 'yyyy-MM-dd HH:mm'),
   'Metroid Fusion, no input (opening intro cutscene, not gameplay), 2400 GBA frames. Work = 3DS CPU ticks per GBA frame as Azahar counts them,',
   'averaged over frames 601-2400 (lower is better). Azahar has no CPU cache model: this is work saved, not real 3DS FPS.', '')
-$compare = @{ 's_stock' = $null; 's_v0105' = 's_stock'; 's_interp' = 's_stock'; 's_dyn' = 's_interp';
+$compare = @{ 's_stock' = $null; 's_v0105' = 's_stock'; 's_interp' = 's_stock'; 's_dyn' = 's_interp'; 's_opt3' = 's_interp'; 's_opt3d' = 's_interp'; 'r_opt3' = 'r_interp';
               'r_stock' = $null; 'r_interp' = 'r_stock'; 'r_dyn' = 'r_interp' }
 $speedBase = @{ 's' = 's_stock'; 'r' = 'r_stock' }
 foreach ($v in $variants) {

@@ -1,0 +1,40 @@
+mGBA 3DS Dynarec v3 - benchmarks (2026-12-06)
+=============================================
+Code: omegamalkior/mgba branch 3ds-dynarec-opt3, 8624f9a8 (6 commits on top of f0b3e55).
+
+1. Old 3DS CPU model (QEMU arm11mpcore + plugin: instructions, +5 per indirect
+   branch, +40 per miss in 16 KiB 4-way I/D caches). Metroid Fusion intro,
+   frames 900-1500, estimated 3DS cycles per GBA frame. Budget for full speed
+   (59.73 fps at 268 MHz): 4.47 M.
+
+   Build                                         cycles/frame   vs f0b3e55
+   f0b3e55 (dynarec before this round)               5.95 M          -
+   + mode 0 BG fast path                             5.44 M        -8.6%
+   + GB audio tables static const                    5.19 M       -12.9%
+   + sprite span clear/post-process                  5.09 M       -14.5%
+   + native MUL/MLA in RAM blocks                    4.91 M       -17.5%
+   + deferred video (whole frame at once)            4.28 M       -28.1%
+
+   Deferred video alone: I-cache misses 22.0 M -> 12.5 M over the 600 frames.
+   On this model the core now fits the 60 fps budget in this scene. The model
+   has no pipeline stalls (load-use, branch mispredicts), so real hardware
+   needs more cycles than this: treat 4.28 M as a best case, not a measurement.
+
+2. Azahar (instructions per GBA frame, no cache model), frames 601-2400:
+   Standalone stock master        5,307,352
+   Standalone dynarec f0b3e55     4,220,722   -20.5% vs stock
+   Standalone v3 (direct video)   3,138,013   -40.9% vs stock
+   Standalone v3 (deferred video) 3,214,453   -39.4% vs stock (extra copies;
+                                              its cache gain is not visible here)
+   RetroArch stock core           5,329,882
+   RetroArch dynarec f0b3e55      4,273,320   -19.8% vs stock
+   RetroArch v3 core (deferred)   3,259,951   -38.8% vs stock
+   Saved frames (300, 900, 1500, 2100, 2399): identical to the interpreter, 5/5,
+   for every v3 variant.
+
+3. Correctness: lockstep JIT vs interpreter, every loop compared:
+   Metroid Fusion 1500 frames (direct and deferred video) and the 13 jsmolka
+   gba-tests ROMs x 300 frames (both video modes): all identical.
+   Forced fallback (deferred -> direct mid-game): same picture after 1500 frames.
+
+Not tested: a real 3DS, gameplay scenes, Old 3DS mode in Azahar.

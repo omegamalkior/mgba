@@ -1,0 +1,17 @@
+mGBA 3DS dynarec - Azahar test, 2026-12-06 04:55 Metroid Fusion, no input (opening intro cutscene, not gameplay), 2400 GBA frames. Work = 3DS CPU ticks per GBA frame as Azahar counts them, averaged over frames 601-2400 (lower is better). Azahar has no CPU cache model: this is work saved, not real 3DS FPS. 
+Standalone stock (master 190a68d)           5,307,352    0.0% vs stock    [jit none]
+Standalone official 0.10.5                  4,770,516  -10.1% vs stock  frames same as s_stock: 5/5  [jit none]
+Standalone dynarec build, dynarec OFF       5,349,667   +0.8% vs stock  frames same as s_stock: 5/5  [jit off]
+Standalone dynarec build, dynarec ON        4,220,722  -20.5% vs stock  frames same as s_interp: 5/5  [jit on]
+Standalone opt3, dynarec ON                 3,138,013  -40.9% vs stock    [jit on]
+Standalone opt3, dynarec ON, deferred video  3,214,453  -39.4% vs stock    [jit on]
+RetroArch stock mGBA core (7a12d6d)         5,329,882    0.0% vs stock    []
+RetroArch dynarec core, dynarec OFF         5,400,266   +1.3% vs stock  frames same as r_stock: 0/5  [core: option disabled running no status Not started]
+RetroArch dynarec core, dynarec ON          4,273,320  -19.8% vs stock  frames same as r_interp: 5/5  [core: option enabled running yes status Active (emulator)]
+RetroArch opt3 core, dynarec ON (deferred video)  3,259,951  -38.8% vs stock    [core: option enabled running yes status Active (emulator)]
+
+cleanup: 10 Azahar runs on a hidden desktop, windows seen on user's desktop: 0, left running after: 0
+Frames checked by hand (runner had no reference for the new variants yet; it does now):
+  s_opt3, s_opt3d = s_interp: 5/5      r_opt3 = r_interp: 5/5
+Note: Azahar counts instructions only. Deferred video adds ~2.4% instructions (queue copies);
+its gain is in the instruction cache, which Azahar does not model (see BENCHMARKS.txt).
