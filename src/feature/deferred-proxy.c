@@ -31,7 +31,7 @@ static void _deferredReset(struct mVideoLogger* logger) {
 }
 
 bool mVideoDeferredProxyFrameCheck(struct mVideoDeferredProxy* proxy) {
-	if (proxy->vramBlocks > DEFERRED_HEAVY_BLOCKS) {
+	if (proxy->vramBlocks >= DEFERRED_HEAVY_BLOCKS) {
 		++proxy->heavyFrames;
 	} else {
 		proxy->heavyFrames = 0;
