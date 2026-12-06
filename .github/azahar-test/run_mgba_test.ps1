@@ -1,4 +1,4 @@
-# mGBA 3DS dynarec - speed and picture test in the separate test Azahar.
+# mGBA 3DS dynarec - speed and picture test in mGBA's own test Azahar copy.
 # Runs Metroid Fusion (no input: the opening intro cutscene plays, not gameplay) for 2400 GBA frames in each test
 # build, records 3DS CPU work per frame as Azahar counts it, and checks the saved
 # frames against the interpreter / stock builds. Writes results.txt here.
@@ -7,7 +7,9 @@
 param([string[]]$Only = @())
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
-$testaz = 'C:\Users\liopa\Documents\ClaudeFiles\3DS Testing\Azahar3DSTest'
+# mGBA's own portable Azahar copy, next to the "Azahar test" folder: other
+# cores' tests use their own copies, so runs never interfere.
+$testaz = Join-Path (Split-Path -Parent $here) 'Azahar-mGBA-Test'
 $az = Join-Path $testaz 'azahar.exe'
 $sd = Join-Path $testaz 'AppData\sdmc'
 $rom = Join-Path $sd 'roms\gba\Metroid Fusion.gba'
@@ -61,9 +63,12 @@ $variants = @(
   @{ Id = 's_v0105';  Label = 'Standalone official 0.10.5';           App = 'mgba_test_v0105.3dsx'; Kind = 's'; Dyn = 1 },
   @{ Id = 's_interp'; Label = 'Standalone dynarec build, dynarec OFF'; App = 'mgba_test_dyn.3dsx';   Kind = 's'; Dyn = 0 },
   @{ Id = 's_dyn';    Label = 'Standalone dynarec build, dynarec ON';  App = 'mgba_test_dyn.3dsx';   Kind = 's'; Dyn = 1 },
+  @{ Id = 's_opt3';   Label = 'Standalone opt3, dynarec ON';           App = 'mgba_test_opt3.3dsx';  Kind = 's'; Dyn = 1 },
+  @{ Id = 's_opt3d';  Label = 'Standalone opt3, dynarec ON, deferred video'; App = 'mgba_test_opt3.3dsx'; Kind = 's'; Dyn = 1; Video = 2 },
   @{ Id = 'r_stock';  Label = 'RetroArch stock mGBA core (7a12d6d)';   App = 'ra_test_stock.3dsx';   Kind = 'r'; Dyn = 1; Out = 'test_stock' },
   @{ Id = 'r_interp'; Label = 'RetroArch dynarec core, dynarec OFF';   App = 'ra_test_dyn.3dsx';     Kind = 'r'; Dyn = 0; Out = 'test_dyn' },
-  @{ Id = 'r_dyn';    Label = 'RetroArch dynarec core, dynarec ON';    App = 'ra_test_dyn.3dsx';     Kind = 'r'; Dyn = 1; Out = 'test_dyn' }
+  @{ Id = 'r_dyn';    Label = 'RetroArch dynarec core, dynarec ON';    App = 'ra_test_dyn.3dsx';     Kind = 'r'; Dyn = 1; Out = 'test_dyn' },
+  @{ Id = 'r_opt3';   Label = 'RetroArch opt3 core, dynarec ON (deferred video)'; App = 'ra_test_opt3.3dsx'; Kind = 'r'; Dyn = 1; Out = 'test_opt3' }
 )
 $all = $variants
 $run = if ($Only.Count) { @($variants | Where-Object { $Only -contains $_.Id }) } else { $variants }
@@ -82,7 +87,7 @@ function Prepare($v) {
     [IO.File]::WriteAllText((Join-Path $t 'variant.txt'), $v.Id)
     $cfgDir = Join-Path $sd 'mGBA'
     New-Item -ItemType Directory -Force -Path $cfgDir | Out-Null
-    $c = "[ports.3ds]`nautoload=0`nautosave=0`nthreadedVideo=0`nidleOptimization=remove`nframeskip=0`nmute=0`ndynarec=$($v.Dyn)`n"
+    $c = "[ports.3ds]`nautoload=0`nautosave=0`nthreadedVideo=$([int]$v.Video)`nidleOptimization=remove`nframeskip=0`nmute=0`ndynarec=$($v.Dyn)`n"
     [IO.File]::WriteAllText((Join-Path $cfgDir 'config.ini'), $c)
     return (Join-Path $t ('out_' + $v.Id))
   }

@@ -10,6 +10,7 @@ permissions:
 env:
   STOCK_SHA: 190a68d6095d6d9ce71f0bf56a359d5db5589cfc
   DYN_SHA: f0b3e55b48ad89e6e9eafa98c86287cc3e2e138e
+  OPT3_SHA: 8624f9a8d4a5006ffb8a72254c2280de968e5def
   RA_REPO: omegamalkior/RetroArch
   RA_BRANCH: mgba-dynarec-3ds-2
 jobs:
@@ -23,6 +24,7 @@ jobs:
           - {name: stock, repo: mgba-emu/mgba, ref: '190a68d6095d6d9ce71f0bf56a359d5db5589cfc'}
           - {name: v0105, repo: mgba-emu/mgba, ref: '0.10.5'}
           - {name: dyn, repo: omegamalkior/mgba, ref: 'f0b3e55b48ad89e6e9eafa98c86287cc3e2e138e'}
+          - {name: opt3, repo: omegamalkior/mgba, ref: '8624f9a8d4a5006ffb8a72254c2280de968e5def'}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -45,6 +47,34 @@ jobs:
           name: standalone-${{ matrix.name }}
           path: out/
 
+  standalone-release:
+    runs-on: ubuntu-latest
+    container: devkitpro/devkitarm:latest
+    steps:
+      - name: Build mgba-3ds-dynarec.3dsx and .cia
+        run: |
+          git init -q src && cd src
+          git remote add origin https://github.com/omegamalkior/mgba
+          git fetch -q --depth 1 origin $OPT3_SHA && git checkout -q FETCH_HEAD
+          cd .. && git clone -q --depth 1 -b $RA_BRANCH https://github.com/$RA_REPO ra
+          # makerom and bannertool for the CIA come with RetroArch's 3DS packaging
+          mkdir -p bin && chmod +x ra/pkg/ctr/tools/*-linux
+          ln -s $PWD/ra/pkg/ctr/tools/makerom-linux bin/makerom
+          ln -s $PWD/ra/pkg/ctr/tools/bannertool-linux bin/bannertool
+          export PATH=$PWD/bin:$PATH
+          mkdir src/b && cd src/b
+          cmake .. -DCMAKE_TOOLCHAIN_FILE=../src/platform/3ds/CMakeToolchain.txt -DCMAKE_BUILD_TYPE=Release >../../cmake.log 2>&1 || (tail -40 ../../cmake.log; exit 1)
+          make -j4 >../../make.log 2>&1 || (grep -E 'error|Error' ../../make.log | head -40; tail -30 ../../make.log; exit 1)
+          mkdir -p $GITHUB_WORKSPACE/out
+          cp "$(find . -name 'mgba.3dsx' | head -1)" $GITHUB_WORKSPACE/out/mgba-3ds-dynarec.3dsx
+          cp "$(find . -name 'mgba.cia' | head -1)" $GITHUB_WORKSPACE/out/mgba-3ds-dynarec.cia
+          echo "mgba $OPT3_SHA" > $GITHUB_WORKSPACE/out/build-info.txt
+          ls -la $GITHUB_WORKSPACE/out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: standalone-release
+          path: out/
+
   retroarch:
     runs-on: ubuntu-latest
     container: devkitpro/devkitarm:latest
@@ -54,7 +84,8 @@ jobs:
         include:
           - {name: test_stock, repo: libretro/mgba, sha: '7a12d6d4b9acb14c0ae62c9166b6a2f3d08007f6', core: mgba, kind: test}
           - {name: test_dyn, repo: omegamalkior/mgba, sha: 'f0b3e55b48ad89e6e9eafa98c86287cc3e2e138e', core: mgba_dynarec, kind: test}
-          - {name: release, repo: omegamalkior/mgba, sha: 'f0b3e55b48ad89e6e9eafa98c86287cc3e2e138e', core: mgba_dynarec, kind: release}
+          - {name: test_opt3, repo: omegamalkior/mgba, sha: '8624f9a8d4a5006ffb8a72254c2280de968e5def', core: mgba_dynarec, kind: test}
+          - {name: release, repo: omegamalkior/mgba, sha: '8624f9a8d4a5006ffb8a72254c2280de968e5def', core: mgba_dynarec, kind: release}
     steps:
       - uses: actions/checkout@v4
         with:
