@@ -25,6 +25,7 @@
 			BACKGROUND_DRAW_PIXEL_16(BLEND, OBJWIN, 0); \
 		} \
 	} else { \
+		tileData >>= 4 * (8 - mod8 - (end - outX)); \
 		for (outX = end - 1; outX >= renderer->start; --outX) { \
 			uint32_t* pixel = &renderer->row[outX]; \
 			BACKGROUND_DRAW_PIXEL_16(BLEND, OBJWIN, 0); \
@@ -47,13 +48,9 @@
 		} \
 	} else { \
 		tileData >>= 4 * (0x8 - mod8); \
-		int end = renderer->end - 8; \
-		if (end < -1) { \
-			end = -1; \
-		} \
-		outX = renderer->end - 1; \
-		pixel = &renderer->row[outX]; \
-		for (; outX > end; --outX, --pixel) { \
+		int start = outX; \
+		for (outX = renderer->end; outX > start;) { \
+			pixel = &renderer->row[--outX]; \
 			BACKGROUND_DRAW_PIXEL_16(BLEND, OBJWIN, 0); \
 		} \
 		/* Needed for consistency checks */ \
@@ -174,98 +171,36 @@
 		pixel += 8; \
 	}
 
-#define DRAW_BACKGROUND_MODE_0_TILE_SUFFIX_256(BLEND, OBJWIN) \
-	charBase = (background->charBase + (GBA_TEXT_MAP_TILE(mapData) << 6)) + (localY << 3); \
-	int end2 = end - 4; \
-	if (!GBA_TEXT_MAP_HFLIP(mapData)) { \
-		int shift = inX & 0x3; \
+#define MODE0_PARTIAL_256(BLEND, OBJWIN, FIRST, LIMIT) \
+	do { \
+		charBase = background->charBase + (GBA_TEXT_MAP_TILE(mapData) << 6) + (localY << 3); \
+		const int stop = (LIMIT); \
 		if (LIKELY(charBase < 0x10000)) { \
-			if (end2 > outX) { \
-				LOAD_32(tileData, charBase, vram); \
-				tileData >>= 8 * shift; \
-				shift = 0; \
-				for (; outX < end2; ++outX, ++pixel) { \
+			const bool flip = GBA_TEXT_MAP_HFLIP(mapData); \
+			int remaining = stop - outX; \
+			int src = flip ? 8 - (FIRST) - remaining : (FIRST); \
+			int dst = flip ? stop - 1 : outX; \
+			while (remaining > 0) { \
+				LOAD_32(tileData, charBase + (src & 4), vram); \
+				tileData >>= 8 * (src & 3); \
+				int count = 4 - (src & 3); \
+				if (count > remaining) count = remaining; \
+				remaining -= count; \
+				src += count; \
+				if (!tileData) { dst += flip ? -count : count; continue; } \
+				do { \
+					pixel = &renderer->row[dst]; \
+					dst += flip ? -1 : 1; \
 					BACKGROUND_DRAW_PIXEL_256(BLEND, OBJWIN, 0); \
-				} \
+				} while (--count); \
 			} \
 		} \
-		\
-		if (LIKELY(charBase < 0x10000)) { \
-			LOAD_32(tileData, charBase + 4, vram); \
-			tileData >>= 8 * shift; \
-			for (; outX < end; ++outX, ++pixel) { \
-				BACKGROUND_DRAW_PIXEL_256(BLEND, OBJWIN, 0); \
-			} \
-		} \
-	} else { \
-		int start = outX; \
-		outX = end - 1; \
+		outX = stop; \
 		pixel = &renderer->row[outX]; \
-		if (LIKELY(charBase < 0x10000)) { \
-			if (end2 > start) { \
-				LOAD_32(tileData, charBase, vram); \
-				for (; outX >= end2; --outX, --pixel) { \
-					BACKGROUND_DRAW_PIXEL_256(BLEND, OBJWIN, 0); \
-				} \
-				charBase += 4; \
-			} \
-		} \
-		\
-		if (LIKELY(charBase < 0x10000)) { \
-			LOAD_32(tileData, charBase, vram); \
-			for (; outX >= renderer->start; --outX, --pixel) { \
-				BACKGROUND_DRAW_PIXEL_256(BLEND, OBJWIN, 0); \
-			} \
-		} \
-		outX = end; \
-		pixel = &renderer->row[outX]; \
-	}
+	} while (0);
 
-#define DRAW_BACKGROUND_MODE_0_TILE_PREFIX_256(BLEND, OBJWIN) \
-	charBase = (background->charBase + (GBA_TEXT_MAP_TILE(mapData) << 6)) + (localY << 3); \
-	if (UNLIKELY(charBase >= 0x10000)) { \
-		return; \
-	} \
-	int end = mod8 - 4; \
-	pixel = &renderer->row[outX]; \
-	if (!GBA_TEXT_MAP_HFLIP(mapData)) { \
-		if (end > 0) { \
-			LOAD_32(tileData, charBase, vram); \
-			for (; outX < renderer->end - end; ++outX, ++pixel) { \
-				BACKGROUND_DRAW_PIXEL_256(BLEND, OBJWIN, 0); \
-			} \
-			charBase += 4; \
-		} \
-		\
-		LOAD_32(tileData, charBase, vram); \
-		for (; outX < renderer->end; ++outX, ++pixel) { \
-			BACKGROUND_DRAW_PIXEL_256(BLEND, OBJWIN, 0); \
-		} \
-	} else { \
-		int shift = (8 - mod8) & 0x3; \
-		int start = outX; \
-		outX = renderer->end - 1; \
-		pixel = &renderer->row[outX]; \
-		if (end > 0) { \
-			LOAD_32(tileData, charBase, vram); \
-			tileData >>= 8 * shift; \
-			for (; outX >= start + 4; --outX, --pixel) { \
-				BACKGROUND_DRAW_PIXEL_256(BLEND, OBJWIN, 0); \
-			} \
-			shift = 0; \
-		} \
-		\
-		LOAD_32(tileData, charBase + 4, vram); \
-		tileData >>= 8 * shift; \
-		for (; outX >= start; --outX, --pixel) { \
-			BACKGROUND_DRAW_PIXEL_256(BLEND, OBJWIN, 0); \
-		} \
-		/* Needed for consistency checks */ \
-		if (VIDEO_CHECKS) { \
-			outX = renderer->end; \
-			pixel = &renderer->row[outX]; \
-		} \
-	}
+#define DRAW_BACKGROUND_MODE_0_TILE_SUFFIX_256(BLEND, OBJWIN) MODE0_PARTIAL_256(BLEND, OBJWIN, mod8, end)
+#define DRAW_BACKGROUND_MODE_0_TILE_PREFIX_256(BLEND, OBJWIN) MODE0_PARTIAL_256(BLEND, OBJWIN, 0, renderer->end)
 
 #define DRAW_BACKGROUND_MODE_0_TILES_256(BLEND, OBJWIN) \
 	for (; tileX < tileEnd; ++tileX) { \
@@ -535,11 +470,20 @@ void GBAVideoSoftwareRendererDrawBackgroundMode0(struct GBAVideoSoftwareRenderer
 	uint16_t* vram = renderer->d.vram;
 
 	if (background->yCache != inY >> 3) {
+#if !defined(__BIG_ENDIAN__)
+		/* A text screen block contains 32 entries per row. Wide maps
+		 * continue in the next 2 KiB block, narrow maps wrap. */
+		memcpy(background->mapCache, vram + yBase, 32 * sizeof(uint16_t));
+		const uint16_t* right = (background->size & 1)
+		    ? vram + yBase + 1024 : background->mapCache;
+		memcpy(background->mapCache + 32, right, 32 * sizeof(uint16_t));
+#else
 		localX = 0;
 		for (tileX = 0; tileX < 64; ++tileX, localX += 8) {
 			BACKGROUND_TEXT_SELECT_CHARACTER;
 			background->mapCache[tileX] = mapData;
 		}
+#endif
 		background->yCache = inY >> 3;
 	}
 

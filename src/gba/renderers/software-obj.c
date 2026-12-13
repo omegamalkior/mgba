@@ -50,17 +50,19 @@
 	unsigned tileData; \
 	unsigned widthMask = ~(width - 1); \
 	unsigned heightMask = ~(height - 1); \
-	int localX = xAccum >> 8; \
-	int localY = yAccum >> 8; \
+	int phase = outX % mosaicH; \
+	int back = phase > 0 ? phase - 1 : 0; \
+	if (outX - phase < x) back = outX - x; \
+	int localX = (xAccum - mat.a * back) >> 8; \
+	int localY = (yAccum - mat.c * back) >> 8; \
 	for (; outX < condition; ++outX, ++inX) { \
 		xAccum += mat.a; \
 		yAccum += mat.c; \
-		\
-		if (outX % mosaicH == 0) { \
+		if (phase == 0) { \
 			localX = xAccum >> 8; \
 			localY = yAccum >> 8; \
 		} \
-		\
+		if (++phase == mosaicH) phase = 0; \
 		if (localX & widthMask || localY & heightMask) { \
 			continue; \
 		} \
@@ -192,6 +194,25 @@ int GBAVideoSoftwareRendererPreprocessSprite(struct GBAVideoSoftwareRenderer* re
 		}
 	}
 
+	/* Clip the rounded span before palette and affine setup. Keep the
+	 * scanline-wide forceTarget1 updates above this return. */
+	int totalWidth = width;
+	if (GBAObjAttributesAIsTransformed(sprite->a)) {
+		totalWidth <<= GBAObjAttributesAGetDoubleSize(sprite->a);
+	}
+	int outX = x >= start ? x : start;
+	int condition = x + totalWidth;
+	int mosaicH = 1;
+	if (GBAObjAttributesAIsMosaic(sprite->a)) {
+		mosaicH = GBAMosaicControlGetObjH(renderer->mosaic) + 1;
+		int remainder = condition % mosaicH;
+		if (remainder) condition += mosaicH - remainder;
+	}
+	if (condition > end) condition = end;
+	if (outX >= condition) return 0;
+	if (outX < renderer->spriteLayerStart) renderer->spriteLayerStart = outX;
+	if (condition > renderer->spriteLayerEnd) renderer->spriteLayerEnd = condition;
+
 	mColor* palette = &renderer->normalPalette[0x100];
 	if (renderer->d.highlightAmount && renderer->d.highlightOBJ[index]) {
 		palette = &renderer->highlightPalette[0x100];
@@ -213,7 +234,6 @@ int GBAVideoSoftwareRendererPreprocessSprite(struct GBAVideoSoftwareRenderer* re
 
 	uint32_t current;
 	if (GBAObjAttributesAIsTransformed(sprite->a)) {
-		int totalWidth = width << GBAObjAttributesAGetDoubleSize(sprite->a);
 		int totalHeight = height << GBAObjAttributesAGetDoubleSize(sprite->a);
 		struct GBAOAMMatrix mat;
 		LOAD_16(mat.a, 0, &renderer->d.oam->mat[GBAObjAttributesBGetMatIndex(sprite->b)].a);
@@ -224,25 +244,7 @@ int GBAVideoSoftwareRendererPreprocessSprite(struct GBAVideoSoftwareRenderer* re
 		if (inY < 0) {
 			inY += 256;
 		}
-		int outX = x >= start ? x : start;
-		int condition = x + totalWidth;
 		int inX = outX - x;
-		if (end < condition) {
-			condition = end;
-		}
-		int mosaicH = 1;
-		if (GBAObjAttributesAIsMosaic(sprite->a)) {
-			mosaicH = GBAMosaicControlGetObjH(renderer->mosaic) + 1;
-			if (condition != end && condition % mosaicH) {
-				condition += mosaicH - (condition % mosaicH);
-			}
-		}
-		if (outX < renderer->spriteLayerStart) {
-			renderer->spriteLayerStart = outX;
-		}
-		if (condition > renderer->spriteLayerEnd) {
-			renderer->spriteLayerEnd = condition;
-		}
 
 		int xAccum = mat.a * (inX - 1 - (totalWidth >> 1)) + mat.b * (inY - (totalHeight >> 1)) + (width << 7);
 		int yAccum = mat.c * (inX - 1 - (totalWidth >> 1)) + mat.d * (inY - (totalHeight >> 1)) + (height << 7);
@@ -321,29 +323,12 @@ int GBAVideoSoftwareRendererPreprocessSprite(struct GBAVideoSoftwareRenderer* re
 			}
 		}
 	} else {
-		int outX = x >= start ? x : start;
-		int condition = x + width;
-		int mosaicH = 1;
-		if (GBAObjAttributesAIsMosaic(sprite->a)) {
-			mosaicH = GBAMosaicControlGetObjH(renderer->mosaic) + 1;
-			if (condition % mosaicH) {
-				condition += mosaicH - (condition % mosaicH);
-			}
-		}
-		if (outX < renderer->spriteLayerStart) {
-			renderer->spriteLayerStart = outX;
-		}
-		if (condition > renderer->spriteLayerEnd) {
-			renderer->spriteLayerEnd = condition;
-		}
+
 		if ((int) GBAObjAttributesAGetY(sprite->a) + height - 256 >= 0) {
 			inY += 256;
 		}
 		if (GBAObjAttributesBIsVFlip(sprite->b)) {
 			inY = height - inY - 1;
-		}
-		if (end < condition) {
-			condition = end;
 		}
 		int inX = outX - x;
 		int xOffset = 1;
