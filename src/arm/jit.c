@@ -1054,7 +1054,8 @@ static uint32_t* _buildIndirectExitStub(struct ARMJit* jit, struct ARMJitEmitter
 	_dpReg(e, COND_AL, ALU_CMP, true, 0, R5, R7, SHIFT_LSL, 0);
 	_b(e, COND_GE, jit->exitPlain);
 	_ldr(e, R0, R4, offsetof(struct ARMCore, gprs) + 4 * ARM_PC);
-	_ldr(e, R1, R4, offsetof(struct ARMCore, executionMode));
+	// The ARM EABI can pack privilegeMode immediately after this byte.
+	_memImm(e, COND_AL, 0x05500000, R1, R4, offsetof(struct ARMCore, executionMode));
 	_dpImm(e, COND_AL, ALU_SUB, false, R0, R0, 4);
 	_dpReg(e, COND_AL, ALU_ADD, false, R0, R0, R1, SHIFT_LSL, 1); // Thumb: PC - 2
 	_dpReg(e, COND_AL, ALU_ORR, false, R0, R0, R1, SHIFT_LSL, 0); // key
