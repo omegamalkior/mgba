@@ -616,18 +616,22 @@ void mGUIRun(struct mGUIRunner* runner, const char* path) {
 						uint64_t t = 1000000LL * tv.tv_sec + tv.tv_usec;
 						uint64_t delta = t - runner->lastFpsCheck;
 						runner->lastFpsCheck = t;
-						if (delta > 0x7FFFFFFFLL) {
+						// Drop clock discontinuities and keep the rolling sum in range.
+						if (!delta || delta > INT32_MAX / FPS_BUFFER_SIZE) {
 							mCircleBufferClear(&runner->fpsBuffer);
+							runner->totalDelta = 0;
 							runner->fps = 0;
+						} else {
+							if (mCircleBufferSize(&runner->fpsBuffer) == mCircleBufferCapacity(&runner->fpsBuffer)) {
+								int32_t last = 0;
+								mCircleBufferRead32(&runner->fpsBuffer, &last);
+								runner->totalDelta -= last;
+							}
+							mCircleBufferWrite32(&runner->fpsBuffer, delta);
+							runner->totalDelta += delta;
+							size_t samples = mCircleBufferSize(&runner->fpsBuffer) / sizeof(uint32_t);
+							runner->fps = (samples * FPS_GRANULARITY * 1000000.0f) / runner->totalDelta;
 						}
-						if (mCircleBufferSize(&runner->fpsBuffer) == mCircleBufferCapacity(&runner->fpsBuffer)) {
-							int32_t last;
-							mCircleBufferRead32(&runner->fpsBuffer, &last);
-							runner->totalDelta -= last;
-						}
-						mCircleBufferWrite32(&runner->fpsBuffer, delta);
-						runner->totalDelta += delta;
-						runner->fps = (mCircleBufferSize(&runner->fpsBuffer) * FPS_GRANULARITY * 1000000.0f) / (runner->totalDelta * sizeof(uint32_t));
 					}
 				}
 				if (frame % (AUTOSAVE_GRANULARITY * (fastForwarding ? 2 : 1)) == 0) {
