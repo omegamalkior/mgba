@@ -3226,6 +3226,31 @@ void ARMJitRunLoop(struct ARMCore* cpu) {
 	while (cpu->cycles < cpu->nextEvent) {
 		bool thumb = cpu->executionMode == MODE_THUMB;
 		uint32_t address = cpu->gprs[ARM_PC] - (thumb ? WORD_SIZE_THUMB : WORD_SIZE_ARM);
+		if (!thumb && !jit->stepping && address < 0x4000 && cpu->prefetch[0] == 0xE25BB004 && cpu->prefetch[1] == 0x8AFFFFFD &&
+		    !cpu->memory.activeSeqCycles32 && !cpu->memory.activeNonseqCycles32) {
+			/* HLE BIOS stall loop: "subs r11, #4; bhi" costs 4 cycles per taken
+			 * iteration and touches nothing else. Take as many whole iterations
+			 * as fit before both the loop end and the next event in one step;
+			 * the remaining ones run through the normal path, so events still
+			 * land on the same instruction. */
+			uint32_t stall = cpu->gprs[11];
+			int32_t room = cpu->nextEvent - cpu->cycles;
+			if (stall > 4 && stall < 0x80000000u && room > 5) {
+				uint32_t n = (stall - 1) >> 2;
+				uint32_t fit = (uint32_t) (room - 2) >> 2;
+				if (n > fit) {
+					n = fit;
+				}
+				cpu->gprs[11] = stall - (n << 2);
+				cpu->cycles += (int32_t) (n << 2);
+				cpu->cpsr.n = 0;
+				cpu->cpsr.z = 0;
+				cpu->cpsr.c = 1;
+				cpu->cpsr.v = 0;
+				cpu->jitLastSlot = NULL;
+				continue;
+			}
+		}
 		struct ARMJitBlock* block = _lookup(jit, address, thumb);
 		if (!block && !jit->stepping) {
 			block = _compile(jit, cpu, address, thumb);
