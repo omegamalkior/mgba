@@ -266,6 +266,36 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       },
       "OFF"
    },
+#if defined(__3DS__)
+   {
+      "mgba_3ds_gyro",
+      "3DS Gyroscope",
+      NULL,
+      "Enable the 3DS built-in motion sensors for GBA gyroscope and tilt games (such as WarioWare: Twisted! and Yoshi Topsy-Turvy).",
+      NULL,
+      "input",
+      {
+         { "OFF", "disabled" },
+         { "ON",  "enabled" },
+         { NULL, NULL },
+      },
+      "OFF"
+   },
+   {
+      "mgba_gba_gyro_1to1",
+      "Accurate GBA Gyro (1:1)",
+      NULL,
+      "When '3DS Gyroscope' is enabled, emulate the original GBA cartridge piezo gyroscope (NEC Tokin CG-L43) with 1:1 physical turn scale, 2-pole analog ceramic damping, resting tremor gate, and op-amp rail saturation instead of raw 3DS gyro.",
+      NULL,
+      "input",
+      {
+         { "OFF", "disabled" },
+         { "ON",  "enabled" },
+         { NULL, NULL },
+      },
+      "OFF"
+   },
+#endif
    {
       "mgba_idle_optimization",
       "Idle Loop Removal",

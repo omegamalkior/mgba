@@ -69,6 +69,13 @@ static struct mCore* core;
 
 #ifdef __3DS__
 #include <3ds.h>
+#include "../3ds/gba-gyro-3ds.h"
+static struct CtrGbaGyroState ctrGyroState = {
+	.dpsPerLsb = 1.0f / 14.375f,
+	.cachedAdc12 = GBA_GYRO_CENTER_ADC,
+};
+static bool ctrGyroOptionEnabled = false;
+static bool ctrGyroAccurate1to1 = false;
 #endif
 #if defined(__3DS__) && defined(M_CORE_GBA)
 #include <mgba/internal/arm/jit.h>
@@ -567,6 +574,11 @@ void retro_deinit(void) {
 	audioSampleBufferSize = 0;
 	audioSamplesPerFrameAvg = 0.0f;
 
+#ifdef __3DS__
+	ctrGbaGyroSetEnabled(&ctrGyroState, false, false);
+	ctrGyroOptionEnabled = false;
+	ctrGyroAccurate1to1 = false;
+#endif
 	if (sensorStateCallback) {
 		sensorStateCallback(0, RETRO_SENSOR_ACCELEROMETER_DISABLE, EVENT_RATE);
 		sensorStateCallback(0, RETRO_SENSOR_GYROSCOPE_DISABLE, EVENT_RATE);
@@ -586,6 +598,60 @@ void retro_deinit(void) {
 	audioLowPassLeftPrev = 0;
 	audioLowPassRightPrev = 0;
 }
+
+#ifdef __3DS__
+static void _sync3DSSensorHardware(void) {
+	bool wantGyro = false;
+	bool wantAccel = false;
+	if (ctrGyroOptionEnabled && core) {
+		switch (core->platform(core)) {
+#ifdef M_CORE_GBA
+		case mPLATFORM_GBA:
+			if (((struct GBA*) core->board)->memory.hw.devices & HW_TILT) {
+				wantAccel = true;
+			}
+			if (((struct GBA*) core->board)->memory.hw.devices & HW_GYRO) {
+				wantGyro = true;
+			}
+			break;
+#endif
+#ifdef M_CORE_GB
+		case mPLATFORM_GB:
+			if (((struct GB*) core->board)->memory.mbcType == GB_MBC7) {
+				wantAccel = true;
+			}
+			break;
+#endif
+		default:
+			break;
+		}
+	}
+	ctrGbaGyroSetEnabled(&ctrGyroState, wantGyro, wantAccel);
+}
+
+static void _update3DSGyroSettings(void) {
+	bool prevEnabled = ctrGyroOptionEnabled;
+	bool prevAccurate = ctrGyroAccurate1to1;
+	struct retro_variable var = {
+		.key = "mgba_3ds_gyro",
+		.value = 0
+	};
+	ctrGyroOptionEnabled = false;
+	if (environCallback(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value) {
+		ctrGyroOptionEnabled = strcmp(var.value, "ON") == 0;
+	}
+	var.key = "mgba_gba_gyro_1to1";
+	var.value = 0;
+	ctrGyroAccurate1to1 = false;
+	if (environCallback(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value) {
+		ctrGyroAccurate1to1 = strcmp(var.value, "ON") == 0;
+	}
+	if (ctrGyroOptionEnabled != prevEnabled || ctrGyroAccurate1to1 != prevAccurate) {
+		ctrGbaGyroResetFilter(&ctrGyroState);
+	}
+	_sync3DSSensorHardware();
+}
+#endif
 
 #ifdef LIBRETRO_DYNAREC
 /* Turns the GBA dynarec on or off following the "mgba_dynarec" option */
@@ -639,6 +705,9 @@ void retro_run(void) {
 #endif
 #ifdef LIBRETRO_DYNAREC
 		_updateDynarec();
+#endif
+#ifdef __3DS__
+		_update3DSGyroSettings();
 #endif
 	}
 
@@ -1110,6 +1179,9 @@ bool retro_load_game(const struct retro_game_info* game) {
 
 	core->reset(core);
 	_setupMaps(core);
+#ifdef __3DS__
+	_update3DSGyroSettings();
+#endif
 
 	return true;
 }
@@ -1118,6 +1190,9 @@ void retro_unload_game(void) {
 	if (!core) {
 		return;
 	}
+#ifdef __3DS__
+	ctrGbaGyroSetEnabled(&ctrGyroState, false, false);
+#endif
 	mCoreConfigDeinit(&core->config);
 	core->deinit(core);
 	core = NULL;
@@ -1509,6 +1584,25 @@ static void _updateRotation(struct mRotationSource* source) {
 	tiltX = 0;
 	tiltY = 0;
 	gyroZ = 0;
+#ifdef __3DS__
+	if (!ctrGyroOptionEnabled) {
+		return;
+	}
+	_sync3DSSensorHardware();
+	if (ctrGyroState.hwAccelActive) {
+		accelVector accel = *(const volatile accelVector*) &hidSharedMem[0x48];
+		tiltX = (int32_t) accel.x << 18;
+		tiltY = (int32_t) accel.y << 18;
+	}
+	if (ctrGyroState.hwGyroActive) {
+		if (ctrGyroAccurate1to1) {
+			int32_t adc12 = ctrGbaGyroSampleAdc12(&ctrGyroState);
+			gyroZ = ctrGbaGyroAdc12ToMGBASample(adc12);
+		} else {
+			gyroZ = ctrGbaGyroSampleMGBARaw();
+		}
+	}
+#else
 	_initSensors();
 	if (tiltEnabled) {
 		tiltX = sensorGetCallback(0, RETRO_SENSOR_ACCELEROMETER_X) * 3e8f;
@@ -1517,6 +1611,7 @@ static void _updateRotation(struct mRotationSource* source) {
 	if (gyroEnabled) {
 		gyroZ = sensorGetCallback(0, RETRO_SENSOR_GYROSCOPE_Z) * -5.5e8f;
 	}
+#endif
 }
 
 static int32_t _readTiltX(struct mRotationSource* source) {
