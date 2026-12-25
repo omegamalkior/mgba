@@ -145,9 +145,11 @@ void GBAMemoryReset(struct GBA* gba) {
 		gba->isPristine = false;
 	}
 
+#if !defined(__3DS__)
 	if (gba->memory.hw.devices & HW_GPIO) {
 		_pristineCow(gba);
 	}
+#endif
 
 	GBASavedataReset(&gba->memory.savedata);
 	GBAHardwareReset(&gba->memory.hw);
@@ -1740,8 +1742,11 @@ void GBAAdjustWaitstates(struct GBA* gba, uint16_t parameters) {
 	cpu->memory.activeNonseqCycles32 = memory->waitstatesNonseq32[memory->activeRegion];
 	cpu->memory.activeNonseqCycles16 = memory->waitstatesNonseq16[memory->activeRegion];
 
-	if (memory->agbPrintBufferBackup) {
+	if (memory->agbPrintBufferBackup &&
+	    (((parameters >> 11) & 3) == 3) != (((memory->io[GBA_REG(WAITCNT)] >> 11) & 3) == 3)) {
+#if !defined(__3DS__)
 		_pristineCow(gba);
+#endif
 		ARM_JIT_FLUSH_IF_ACTIVE(cpu);
 		int phi = (parameters >> 11) & 3;
 		uint32_t base = memory->agbPrintBase;
@@ -1922,6 +1927,9 @@ void _pristineCow(struct GBA* gba) {
 	}
 #if !defined(FIXED_ROM_BUFFER) && !defined(__wii__)
 	void* newRom = anonymousMemoryMap(GBA_SIZE_ROM0);
+	if (!newRom) {
+		return;
+	}
 	memcpy(newRom, gba->memory.rom, gba->memory.romSize);
 	memset(((uint8_t*) newRom) + gba->memory.romSize, 0xFF, GBA_SIZE_ROM0 - gba->memory.romSize);
 	if (gba->cpu->memory.activeRegion == gba->memory.rom) {
@@ -1968,10 +1976,14 @@ static void _agbPrintStore(struct GBA* gba, uint32_t address, int16_t value) {
 		(&memory->agbPrintCtx.request)[(address & 7) >> 1] = value;
 	}
 	if (memory->romSize == GBA_SIZE_ROM0) {
+#if !defined(__3DS__)
 		_pristineCow(gba);
+#endif
 		STORE_16(value, address & (GBA_SIZE_ROM0 - 2), memory->rom);
 	} else if (memory->agbPrintCtx.bank == 0xFD && memory->romSize >= GBA_SIZE_ROM0 / 2) {
+#if !defined(__3DS__)
 		_pristineCow(gba);
+#endif
 		STORE_16(value, address & (GBA_SIZE_ROM0 / 2 - 2), memory->rom);
 	}
 }

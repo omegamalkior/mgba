@@ -67,6 +67,9 @@ static int32_t _readGyroZ(struct mRotationSource* source);
 
 static struct mCore* core;
 
+#ifdef __3DS__
+#include <3ds.h>
+#endif
 #if defined(__3DS__) && defined(M_CORE_GBA)
 #include <mgba/internal/arm/jit.h>
 #ifdef ARM_JIT_SUPPORTED
@@ -75,6 +78,25 @@ static struct mCore* core;
 #endif
 #endif
 static mColor* outputBuffer = NULL;
+#ifdef __3DS__
+static bool outputBufferLinear = false;
+#endif
+
+static void _freeOutputBuffer(void) {
+	if (!outputBuffer) {
+		return;
+	}
+#ifdef __3DS__
+	if (outputBufferLinear) {
+		linearFree(outputBuffer);
+		outputBufferLinear = false;
+		outputBuffer = NULL;
+		return;
+	}
+#endif
+	free(outputBuffer);
+	outputBuffer = NULL;
+}
 static int16_t *audioSampleBuffer = NULL;
 static size_t audioSampleBufferSize;
 static float audioSamplesPerFrameAvg;
@@ -414,7 +436,12 @@ void retro_set_input_state(retro_input_state_t input) {
 }
 
 void retro_get_system_info(struct retro_system_info* info) {
+#ifdef __3DS__
+	/* Load ROMs directly via VFileOpen instead of duplicating 16-32 MiB in frontend RAM */
+	info->need_fullpath = true;
+#else
 	info->need_fullpath = false;
+#endif
 #ifdef M_CORE_GB
 	info->valid_extensions = "gba|gb|gbc|sgb";
 #else
@@ -531,7 +558,7 @@ void retro_init(void) {
 }
 
 void retro_deinit(void) {
-	free(outputBuffer);
+	_freeOutputBuffer();
 
 	if (audioSampleBuffer) {
 		free(audioSampleBuffer);
@@ -885,29 +912,65 @@ bool retro_load_game(const struct retro_game_info* game) {
 	struct VFile* rom;
 	if (game->data) {
 		data = anonymousMemoryMap(game->size);
+		if (!data) {
+			return false;
+		}
 		dataSize = game->size;
 		memcpy(data, game->data, game->size);
 		rom = VFileFromMemory(data, game->size);
 #ifdef ENABLE_VFS
 	} else {
 		data = NULL;
+		dataSize = 0;
 		rom = VFileOpen(game->path, O_RDONLY);
 #endif
 	}
 	if (!rom) {
+		if (data) {
+			mappedMemoryFree(data, dataSize);
+			data = NULL;
+			dataSize = 0;
+		}
 		return false;
 	}
 
 	core = mCoreFindVF(rom);
 	if (!core) {
 		rom->close(rom);
-		mappedMemoryFree(data, game->size);
+		if (data) {
+			mappedMemoryFree(data, dataSize);
+			data = NULL;
+			dataSize = 0;
+		}
 		return false;
 	}
 	mCoreInitConfig(core, NULL);
 	core->init(core);
 
-	outputBuffer = malloc(VIDEO_BUFF_SIZE);
+	if (!outputBuffer) {
+#ifdef __3DS__
+		/* 128-byte aligned linear RAM enables direct ctrGuCopyImage GPU DMA in RetroArch ctr_gfx */
+		outputBuffer = linearMemAlign(VIDEO_BUFF_SIZE, 0x80);
+		if (outputBuffer) {
+			outputBufferLinear = true;
+		} else
+#endif
+		{
+			outputBuffer = malloc(VIDEO_BUFF_SIZE);
+		}
+	}
+	if (!outputBuffer) {
+		mCoreConfigDeinit(&core->config);
+		core->deinit(core);
+		core = NULL;
+		rom->close(rom);
+		if (data) {
+			mappedMemoryFree(data, dataSize);
+			data = NULL;
+			dataSize = 0;
+		}
+		return false;
+	}
 	memset(outputBuffer, 0xFF, VIDEO_BUFF_SIZE);
 	core->setVideoBuffer(core, outputBuffer, VIDEO_WIDTH_MAX);
 
@@ -925,6 +988,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 		size_t audioSamplesPerFrame = (size_t)((float) core->audioSampleRate(core) * (float) core->frameCycles(core) /
 			(float)core->frequency(core));
 		audioSampleBufferSize  = ceil(audioSamplesPerFrame) * 2;
+		free(audioSampleBuffer);
 		audioSampleBuffer = malloc(audioSampleBufferSize * sizeof(int16_t));
 		audioSamplesPerFrameAvg = (float) audioSamplesPerFrame;
 		/* Internal audio buffer size should be
@@ -951,6 +1015,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 		 * (historically) to produce adequate results */
 		stream.postAudioBuffer = _postAudioBuffer;
 		audioSampleBufferSize = GB_SAMPLES * 2;
+		free(audioSampleBuffer);
 		audioSampleBuffer = malloc(audioSampleBufferSize * sizeof(int16_t));
 		audioSamplesPerFrameAvg = GB_SAMPLES;
 		core->setAudioBufferSize(core, GB_SAMPLES);
@@ -964,7 +1029,20 @@ bool retro_load_game(const struct retro_game_info* game) {
 	memset(savedata, 0xFF, GBA_SIZE_FLASH1M);
 
 	_reloadSettings();
-	core->loadROM(core, rom);
+	if (!core->loadROM(core, rom)) {
+		rom->close(rom);
+		mCoreConfigDeinit(&core->config);
+		core->deinit(core);
+		core = NULL;
+		mappedMemoryFree(savedata, GBA_SIZE_FLASH1M);
+		savedata = NULL;
+		if (data) {
+			mappedMemoryFree(data, dataSize);
+			data = NULL;
+			dataSize = 0;
+		}
+		return false;
+	}
 	deferredSetup = true;
 #ifdef LIBRETRO_DYNAREC
 	_updateDynarec();
@@ -1042,8 +1120,10 @@ void retro_unload_game(void) {
 	}
 	mCoreConfigDeinit(&core->config);
 	core->deinit(core);
+	core = NULL;
 	mappedMemoryFree(data, dataSize);
 	data = 0;
+	dataSize = 0;
 	mappedMemoryFree(savedata, GBA_SIZE_FLASH1M);
 	savedata = 0;
 }

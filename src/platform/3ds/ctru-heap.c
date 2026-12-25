@@ -15,6 +15,7 @@ FS_Archive sdmcArchive;
 void userAppInit(void) {
 	FSUSER_OpenArchive(&sdmcArchive, ARCHIVE_SDMC, fsMakePath(PATH_EMPTY, ""));
 
+#ifdef FIXED_ROM_BUFFER
 	romBuffer = malloc(0x02000000);
 	if (romBuffer) {
 		romBufferSize = 0x02000000;
@@ -25,4 +26,5 @@ void userAppInit(void) {
 		romBufferSize = 0x01000000;
 		return;
 	}
+#endif
 }

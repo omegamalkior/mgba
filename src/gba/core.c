@@ -331,6 +331,11 @@ static void _GBACoreDeinit(struct mCore* core) {
 #endif
 
 	struct GBACore* gbacore = (struct GBACore*) core;
+#ifdef GBA_CORE_VIDEO_PROXY
+	if (gbacore->deferredProxy.d.deinit) {
+		gbacore->deferredProxy.d.deinit(&gbacore->deferredProxy.d);
+	}
+#endif
 	free(gbacore->debuggerPlatform);
 	if (gbacore->cheatDevice) {
 		mCheatDeviceDestroy(gbacore->cheatDevice);

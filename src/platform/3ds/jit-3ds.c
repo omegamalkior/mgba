@@ -16,7 +16,7 @@ struct CtrJitFlushRange {
 	uint32_t start;
 	uint32_t end;
 };
-struct CtrJitFlushRange ctrJitFlushRange;
+__attribute__((used)) struct CtrJitFlushRange ctrJitFlushRange;
 
 /* Cache maintenance, run in kernel mode through svcBackdoor (or Luma3DS's
  * svcCustomBackdoor): clean the data cache over new code, then invalidate the
@@ -114,13 +114,12 @@ static bool _initMemory(void) {
 	// Citra/Azahar answer this with 1 or 2; real hardware returns an error
 	_emulator = R_SUCCEEDED(svcGetSystemInfo(&emulatorId, 0x20000, 0)) && (emulatorId == 1 || emulatorId == 2);
 
-	// Bigger games (e.g. Metroid Fusion) need more than 4 MiB of translated
-	// code; with too little the cache keeps filling up and everything gets
-	// recompiled. The New 3DS (and emulators) have the memory to spare.
+	// Use 16 MiB on New 3DS and 4 MiB on Old 3DS (including Old-3DS emulator
+	// profiles, which enforce the real 64 MiB application RAM budget).
 	bool isNew3DS = false;
 	APT_CheckNew3DS(&isNew3DS);
 	static const size_t sizes[] = { 0x1000000, 0x800000, 0x400000, 0x200000, 0x100000 };
-	size_t i = (isNew3DS || _emulator) ? 0 : 2;
+	size_t i = isNew3DS ? 0 : 2;
 	for (; i < sizeof(sizes) / sizeof(*sizes) && !_backing; ++i) {
 		_backing = memalign(0x1000, sizes[i]);
 		if (_backing) {
