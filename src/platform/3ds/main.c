@@ -21,6 +21,7 @@
 #include <mgba-util/gui/menu.h>
 #include <mgba-util/math.h>
 #include <mgba-util/memory.h>
+#include <math.h>
 
 #include <mgba-util/platform/3ds/3ds-vfs.h>
 #include <mgba-util/threading.h>
@@ -67,11 +68,32 @@ static enum DarkenMode {
 #define AUDIO_SAMPLE_BUFFER (AUDIO_SAMPLES * 16)
 #define DSP_BUFFERS 4
 
+// Authentic GBA Cartridge Ceramic Gyro (NEC Tokin CG-L43, 0.66 mV/(deg/s), 2.8V 12-bit ADC).
+// Matches WarioWare: Twisted! 24.8-deg ROM integrator ((delta12 * 18000) >> 12) at 59.7275 Hz
+// and GBATEK measured hardware ADC rails (0x6C0 center, [0x354..0x9E3] op-amp saturation).
+#define GBA_GYRO_CENTER_ADC      0x6C0
+#define GBA_GYRO_MIN_ADC         0x354
+#define GBA_GYRO_MAX_ADC         0x9E3
+#define GBA_GYRO_COUNTS_PER_DPS  0.975333f
+#define GBA_GYRO_DEADZONE_DPS    0.65f
+#define GBA_GYRO_REJOIN_DPS      2.00f
+#define GBA_GYRO_LP_TAU_SEC      0.0066f
+#define GBA_GYRO_LINEAR_KNEE_DPS 550.0f
+
 static struct m3DSRotationSource {
 	struct mRotationSource d;
 	accelVector accel;
 	angularRate gyro;
-} rotation;
+	float dpsPerLsb;
+	float lpDps;
+	u64 lastTick;
+	int32_t cachedAdc12;
+	bool filterInit;
+	bool accurateGba1to1;
+} rotation = {
+	.dpsPerLsb = 1.0f / 14.375f,
+	.cachedAdc12 = GBA_GYRO_CENTER_ADC,
+};
 
 static struct m3DSImageSource {
 	struct mImageSource d;
@@ -286,17 +308,34 @@ static void _updateDynarec(struct mGUIRunner* runner) {
 #endif
 }
 
+static void _updateGyroMode(struct mGUIRunner* runner) {
+	unsigned mode = 0;
+	if (mCoreConfigGetUIntValue(&runner->config, "gbaGyro1to1", &mode)) {
+		rotation.accurateGba1to1 = (mode != 0);
+	} else {
+		rotation.accurateGba1to1 = false;
+	}
+	rotation.lpDps = 0.0f;
+	rotation.lastTick = 0;
+	rotation.cachedAdc12 = GBA_GYRO_CENTER_ADC;
+	rotation.filterInit = false;
+}
+
 static const char* _statusText(struct mGUIRunner* runner) {
 #ifdef M_CORE_GBA
 	if (runner->core && runner->core->platform(runner->core) == mPLATFORM_GBA) {
 		struct ARMCore* cpu = runner->core->cpu;
+		bool hasGyro = (((struct GBA*) runner->core->board)->memory.hw.devices & HW_GYRO) && rotation.accurateGba1to1;
 		if (cpu->jit && ARMJitIsEnabled(cpu)) {
-			return strstr(ctrJitStatus(), "emulator") ? "Dynarec: on (emulator mode)" : "Dynarec: on";
+			if (strstr(ctrJitStatus(), "emulator")) {
+				return hasGyro ? "Dynarec: on (emu) | Gyro: GBA 1:1" : "Dynarec: on (emulator mode)";
+			}
+			return hasGyro ? "Dynarec: on | Gyro: GBA 1:1" : "Dynarec: on";
 		}
 		int dynarec = 1;
 		mCoreConfigGetIntValue(&runner->config, "dynarec", &dynarec);
 		if (!dynarec) {
-			return "Dynarec: off";
+			return hasGyro ? "Dynarec: off | Gyro: GBA 1:1" : "Dynarec: off";
 		}
 		static char buffer[64];
 		snprintf(buffer, sizeof(buffer), "Dynarec: unavailable (%s)", ctrJitStatus());
@@ -358,6 +397,7 @@ static void _setup(struct mGUIRunner* runner) {
 
 	runner->core->setAudioBufferSize(runner->core, AUDIO_SAMPLES);
 	_updateDynarec(runner);
+	_updateGyroMode(runner);
 }
 
 static void _gameLoaded(struct mGUIRunner* runner) {
@@ -370,6 +410,12 @@ static void _gameLoaded(struct mGUIRunner* runner) {
 		}
 		if (((struct GBA*) runner->core->board)->memory.hw.devices & HW_GYRO) {
 			HIDUSER_EnableGyroscope();
+			float coeff = 0.0f;
+			if (R_SUCCEEDED(HIDUSER_GetGyroscopeRawToDpsCoefficient(&coeff)) && coeff > 1.0f) {
+				rotation.dpsPerLsb = 1.0f / coeff;
+			} else {
+				rotation.dpsPerLsb = 1.0f / 14.375f;
+			}
 		}
 		break;
 #endif
@@ -444,6 +490,7 @@ static void _gameLoaded(struct mGUIRunner* runner) {
 	}
 
 	_updateDynarec(runner);
+	_updateGyroMode(runner);
 }
 
 static void _gameUnloaded(struct mGUIRunner* runner) {
@@ -735,7 +782,73 @@ static void _sampleRotation(struct mRotationSource* source) {
 	struct m3DSRotationSource* rotation = (struct m3DSRotationSource*) source;
 	// Work around ctrulib getting the entries wrong
 	rotation->accel = *(accelVector*) &hidSharedMem[0x48];
-	rotation->gyro = *(angularRate*) &hidSharedMem[0x5C];
+	if (!rotation->accurateGba1to1) {
+		rotation->gyro = *(angularRate*) &hidSharedMem[0x5C];
+		return;
+	}
+
+	// Read latest 3DS OS factory-calibrated gyroscope ringbuffer entry (HID sharedmem + 0x178)
+	const volatile uint8_t* shm = (const volatile uint8_t*) hidSharedMem;
+	uint32_t idx = *(const volatile uint32_t*) (shm + 0x168);
+	if (idx < 32) {
+		const volatile int16_t* entry = (const volatile int16_t*) (shm + 0x178 + idx * 6);
+		rotation->gyro.x = entry[0];
+		rotation->gyro.z = entry[1];
+		rotation->gyro.y = entry[2];
+	} else {
+		rotation->gyro = *(angularRate*) &hidSharedMem[0x5C];
+	}
+
+	u64 now = svcGetSystemTick();
+	u64 elapsed = now - rotation->lastTick;
+	// WarioWare: Twisted! oversamples via GBA Timer 3 up to 20x/frame (~1.2 kHz);
+	// reuse cached output within < 0.25 ms, and reset cleanly after pause/sleep (> 0.5 s).
+	if (rotation->filterInit && elapsed < (SYSCLOCK_ARM11 / 4000)) {
+		return;
+	}
+
+	float rawDps = (float) rotation->gyro.y * rotation->dpsPerLsb;
+	float absRaw = fabsf(rawDps);
+	if (absRaw <= GBA_GYRO_DEADZONE_DPS) {
+		rawDps = 0.0f;
+	} else if (absRaw < GBA_GYRO_REJOIN_DPS) {
+		float scaled = (absRaw - GBA_GYRO_DEADZONE_DPS) * (GBA_GYRO_REJOIN_DPS / (GBA_GYRO_REJOIN_DPS - GBA_GYRO_DEADZONE_DPS));
+		rawDps = (rawDps > 0.0f) ? scaled : -scaled;
+	}
+
+	if (!rotation->filterInit || elapsed > (SYSCLOCK_ARM11 / 2)) {
+		rotation->lpDps = rawDps;
+		rotation->filterInit = true;
+	} else {
+		float dt = (float) elapsed * (1.0f / (float) SYSCLOCK_ARM11);
+		float alphaLp = dt / (GBA_GYRO_LP_TAU_SEC + dt);
+		rotation->lpDps += alphaLp * (rawDps - rotation->lpDps);
+	}
+	rotation->lastTick = now;
+
+	float rate = rotation->lpDps;
+	float mag = fabsf(rate);
+	float linCounts = GBA_GYRO_LINEAR_KNEE_DPS * GBA_GYRO_COUNTS_PER_DPS;
+	float counts;
+	if (mag <= GBA_GYRO_LINEAR_KNEE_DPS) {
+		counts = mag * GBA_GYRO_COUNTS_PER_DPS;
+	} else {
+		float rail = (rate >= 0.0f)
+			? (float) (GBA_GYRO_MAX_ADC - GBA_GYRO_CENTER_ADC)
+			: (float) (GBA_GYRO_CENTER_ADC - GBA_GYRO_MIN_ADC);
+		float excess = (mag - GBA_GYRO_LINEAR_KNEE_DPS) * GBA_GYRO_COUNTS_PER_DPS;
+		float headroom = rail - linCounts;
+		counts = linCounts + (excess * headroom) / (excess + headroom);
+	}
+
+	float signedCounts = (rate >= 0.0f) ? counts : -counts;
+	int32_t adc12 = GBA_GYRO_CENTER_ADC + (int32_t) (signedCounts >= 0.0f ? (signedCounts + 0.5f) : (signedCounts - 0.5f));
+	if (adc12 < GBA_GYRO_MIN_ADC) {
+		adc12 = GBA_GYRO_MIN_ADC;
+	} else if (adc12 > GBA_GYRO_MAX_ADC) {
+		adc12 = GBA_GYRO_MAX_ADC;
+	}
+	rotation->cachedAdc12 = adc12;
 }
 
 static int32_t _readTiltX(struct mRotationSource* source) {
@@ -750,7 +863,10 @@ static int32_t _readTiltY(struct mRotationSource* source) {
 
 static int32_t _readGyroZ(struct mRotationSource* source) {
 	struct m3DSRotationSource* rotation = (struct m3DSRotationSource*) source;
-	return rotation->gyro.y << 17L; // Yes, y
+	if (!rotation->accurateGba1to1) {
+		return rotation->gyro.y << 17L; // Yes, y
+	}
+	return (int32_t) ((uint32_t) (rotation->cachedAdc12 - 0x700) << 21);
 }
 
 static void _startRequestImage(struct mImageSource* source, unsigned w, unsigned h, int colorFormats) {
@@ -1041,6 +1157,16 @@ int main(int argc, char* argv[]) {
 				},
 				.nStates = 2
 			},
+			{
+				.title = "Accurate GBA gyro (1:1)",
+				.data = GUI_V_S("gbaGyro1to1"),
+				.submenu = 0,
+				.state = 0,
+				.validStates = (const char*[]) {
+					"Off", "On"
+				},
+				.nStates = 2
+			},
 #endif
 
 			{
@@ -1098,9 +1224,9 @@ int main(int argc, char* argv[]) {
 			}
 		},
 #ifdef M_CORE_GBA
-		.nConfigExtra = 5,
+		.nConfigExtra = 7,
 #else
-		.nConfigExtra = 5,
+		.nConfigExtra = 4,
 #endif
 		.setup = _setup,
 		.teardown = NULL,
