@@ -81,6 +81,7 @@ static void _dbgDump(void) {
 #define JIT_FAST_BITS 10
 #define JIT_FAST_SIZE (1 << JIT_FAST_BITS)
 #define JIT_HOT_PERCENT 50
+#define JIT_SMC_PAGE_LIMIT 48
 
 enum {
 	R0 = 0, R1, R2, R3, R4, R5, R6, R7, R8, R9, R10, R11, R12, RSP, RLR, RPC
@@ -185,6 +186,9 @@ struct ARMJit {
 	size_t nLinks;
 	struct ARMJitPageLink* pageHead[ARM_JIT_RAM_PAGES];
 	uint8_t pages[ARM_JIT_RAM_PAGES];
+	uint16_t pageInvals[ARM_JIT_RAM_PAGES];
+	uint32_t lastFrameCounter;
+	bool smcDirty;
 	struct ARMJitChainLink* chainLinks;
 	size_t nChainLinks;
 
@@ -2777,6 +2781,36 @@ static struct ARMJitBlock* _compile(struct ARMJit* jit, struct ARMCore* cpu, uin
 	block->hostCode = (const uint8_t*) cpu->memory.activeRegion + offset;
 
 	maxInsns = _splitPoint(jit, block->hostCode, address, thumb, maxInsns);
+	if (block->ram) {
+		int32_t ramStart = _ramOffset(address);
+		unsigned firstPage = (unsigned) ramStart >> ARM_JIT_PAGE_SHIFT;
+		if (firstPage < ARM_JIT_RAM_PAGES && jit->pageInvals[firstPage] >= JIT_SMC_PAGE_LIMIT) {
+			jit->stepping = JIT_STEP_LIMIT;
+			return NULL;
+		}
+		if (maxInsns) {
+			unsigned lastPage = (unsigned) (ramStart + maxInsns * width + 2 * width - 1) >> ARM_JIT_PAGE_SHIFT;
+			unsigned p;
+			for (p = firstPage + 1; p <= lastPage && p < ARM_JIT_RAM_PAGES; ++p) {
+				if (jit->pageInvals[p] >= JIT_SMC_PAGE_LIMIT) {
+					uint32_t pageByteStart = p << ARM_JIT_PAGE_SHIFT;
+					if (pageByteStart <= (uint32_t) ramStart + 2 * width) {
+						jit->stepping = JIT_STEP_LIMIT;
+						return NULL;
+					}
+					unsigned trimmed = (pageByteStart - (uint32_t) ramStart - 2 * width) / width;
+					if (!trimmed) {
+						jit->stepping = JIT_STEP_LIMIT;
+						return NULL;
+					}
+					if (trimmed < maxInsns) {
+						maxInsns = trimmed;
+					}
+					break;
+				}
+			}
+		}
+	}
 
 	struct ARMJitEmitter* e = jit->emitter;
 retry:
@@ -3177,6 +3211,10 @@ void ARMJitInvalidateWrite(struct ARMCore* cpu, unsigned offset) {
 				cpu->jitExitRequest = 1;
 			}
 			++jit->stats.invalidations;
+			if (jit->pageInvals[page] < 0xFFFF) {
+				++jit->pageInvals[page];
+				jit->smcDirty = true;
+			}
 #ifdef JITDBG
 			++dbgInval[page];
 #endif
@@ -3189,6 +3227,49 @@ void ARMJitInvalidateWrite(struct ARMCore* cpu, unsigned offset) {
 		linkp = &link->next;
 	}
 	jit->pages[page] = live;
+}
+
+void ARMJitInvalidateRange(struct ARMCore* cpu, unsigned startOffset, unsigned endOffset) {
+	struct ARMJit* jit = cpu->jit;
+	if (!jit || !cpu->jitCodePages || startOffset >= endOffset) {
+		return;
+	}
+	if (endOffset > (ARM_JIT_EWRAM_SIZE + ARM_JIT_IWRAM_SIZE)) {
+		endOffset = ARM_JIT_EWRAM_SIZE + ARM_JIT_IWRAM_SIZE;
+	}
+	if (startOffset >= endOffset) {
+		return;
+	}
+	unsigned firstPage = startOffset >> ARM_JIT_PAGE_SHIFT;
+	unsigned lastPage = (endOffset - 1) >> ARM_JIT_PAGE_SHIFT;
+	unsigned page;
+	for (page = firstPage; page <= lastPage && page < ARM_JIT_RAM_PAGES; ++page) {
+		if (!jit->pages[page]) {
+			continue;
+		}
+		struct ARMJitPageLink** linkp = &jit->pageHead[page];
+		bool live = false;
+		while (*linkp) {
+			struct ARMJitPageLink* link = *linkp;
+			struct ARMJitBlock* block = link->block;
+			if (!block->dead && block->ramStart < endOffset && startOffset < block->ramEnd) {
+				block->dead = 1;
+				_unlinkFromHash(jit, block);
+				_unchain(jit, block);
+				if (block == cpu->jitCurrentBlock) {
+					cpu->jitExitRequest = 1;
+				}
+				++jit->stats.invalidations;
+			}
+			if (block->dead) {
+				*linkp = link->next;
+				continue;
+			}
+			live = true;
+			linkp = &link->next;
+		}
+		jit->pages[page] = live;
+	}
 }
 
 const struct ARMJitStats* ARMJitGetStats(struct ARMCore* cpu) {
@@ -3222,6 +3303,13 @@ void ARMJitRunLoop(struct ARMCore* cpu) {
 		jit->idleOptimization = gba->idleOptimization;
 		jit->idleLoop = gba->idleLoop;
 		_flush(jit, cpu);
+	}
+	if (jit->lastFrameCounter != gba->video.frameCounter) {
+		jit->lastFrameCounter = gba->video.frameCounter;
+		if (jit->smcDirty) {
+			memset(jit->pageInvals, 0, sizeof(jit->pageInvals));
+			jit->smcDirty = false;
+		}
 	}
 	while (cpu->cycles < cpu->nextEvent) {
 		bool thumb = cpu->executionMode == MODE_THUMB;
@@ -3334,6 +3422,12 @@ void ARMJitFlush(struct ARMCore* cpu) {
 void ARMJitInvalidateWrite(struct ARMCore* cpu, unsigned offset) {
 	UNUSED(cpu);
 	UNUSED(offset);
+}
+
+void ARMJitInvalidateRange(struct ARMCore* cpu, unsigned startOffset, unsigned endOffset) {
+	UNUSED(cpu);
+	UNUSED(startOffset);
+	UNUSED(endOffset);
 }
 
 void ARMJitRunLoop(struct ARMCore* cpu) {

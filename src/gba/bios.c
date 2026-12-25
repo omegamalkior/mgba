@@ -43,11 +43,11 @@ static void _RegisterRamReset(struct GBA* gba) {
 	cpu->memory.store16(cpu, GBA_BASE_IO | GBA_REG_DISPCNT, 0x0080, 0);
 	if (registers & 0x01) {
 		memset(gba->memory.wram, 0, GBA_SIZE_EWRAM);
-		ARM_JIT_FLUSH_IF_ACTIVE(cpu);
+		ARMJitInvalidateRange(cpu, 0, ARM_JIT_EWRAM_SIZE);
 	}
 	if (registers & 0x02) {
 		memset(gba->memory.iwram, 0, GBA_SIZE_IWRAM - 0x200);
-		ARM_JIT_FLUSH_IF_ACTIVE(cpu);
+		ARMJitInvalidateRange(cpu, ARM_JIT_EWRAM_SIZE, ARM_JIT_EWRAM_SIZE + GBA_SIZE_IWRAM - 0x200);
 	}
 	if (registers & 0x04) {
 		memset(gba->video.palette, 0, GBA_SIZE_PALETTE_RAM);
@@ -663,7 +663,274 @@ uint32_t GBAChecksum(uint32_t* memory, size_t size) {
 	return sum;
 }
 
+static inline int32_t _lzMemoryStall(uint32_t* lastPre, uint32_t pc, bool activePre, int32_t s, int32_t n16, int32_t wait) {
+	if (!activePre) {
+		return wait;
+	}
+	uint32_t dist = *lastPre - pc;
+	int32_t stall = s + 1;
+	if (LIKELY(dist == 14 || (wait <= stall && (dist >= 16 || !(dist & 1))))) {
+		if (dist >= 16) {
+			*lastPre = pc;
+		}
+		return ((wait > stall) ? (wait - stall) : 0) - (n16 - s);
+	}
+	int32_t previousLoads = (dist < 16) ? (int32_t) (dist >> 1) : 0;
+	int32_t maxLoads = 8 - previousLoads;
+	int32_t loads = 1;
+	while (stall < wait && loads < maxLoads) {
+		stall += s;
+		++loads;
+	}
+	*lastPre = pc + WORD_SIZE_THUMB * (loads + previousLoads - 1);
+	if (stall > wait) {
+		wait = stall;
+	}
+	return wait - (n16 - s) - stall;
+}
+
+static bool _unLz77Fast(struct GBA* gba, int width) {
+	struct ARMCore* cpu = gba->cpu;
+	struct GBAMemory* memory = &gba->memory;
+	uint32_t source = cpu->gprs[0];
+	uint32_t dest = cpu->gprs[1];
+	uint32_t srcRegion = source >> BASE_OFFSET;
+	if ((source & 3) || srcRegion < GBA_REGION_ROM0 || srcRegion > GBA_REGION_ROM2 || memory->unl.type) {
+		return false;
+	}
+	uint32_t srcOff = source & (GBA_SIZE_ROM0 - 1);
+	if (srcOff + 4 > memory->romSize) {
+		return false;
+	}
+	if (memory->agbPrintProtect == 0x20 && (source & 0x00FFFFFF) >= AGB_PRINT_BASE) {
+		return false;
+	}
+
+	uint32_t header;
+	LOAD_32(header, srcOff, memory->rom);
+	int remaining = (header & 0xFFFFFF00) >> 8;
+	if (remaining <= 0) {
+		return false;
+	}
+	/* Worst-case compressed input length is 9/8 * remaining; bound safely within same waitstate zone & romSize */
+	uint32_t maxReadBytes = 4 + (uint32_t) remaining + ((uint32_t) remaining >> 2) + 16;
+	if (maxReadBytes < (uint32_t) remaining || srcOff + maxReadBytes > memory->romSize) {
+		return false;
+	}
+	if ((source >> 25) != ((source + maxReadBytes) >> 25)) {
+		return false;
+	}
+	if (memory->agbPrintProtect == 0x20 && ((source + maxReadBytes) & 0x00FFFFFF) >= AGB_PRINT_BASE &&
+	    ((source & 0x00FFFFFF) < AGB_PRINT_BASE)) {
+		return false;
+	}
+
+	uint32_t destRegion = dest >> BASE_OFFSET;
+	uint8_t* dstBuf = NULL;
+	uint32_t dstMask = 0;
+	int32_t ramWait = 0;
+	bool isVram = false;
+	if (destRegion == GBA_REGION_EWRAM) {
+		uint32_t dOff = dest & 0x00FFFFFF;
+		if (dOff + (uint32_t) remaining > GBA_SIZE_EWRAM || (width == 2 && (dest & 1))) {
+			return false;
+		}
+		dstBuf = (uint8_t*) memory->wram;
+		dstMask = GBA_SIZE_EWRAM - 1;
+		ramWait = memory->waitstatesNonseq16[GBA_REGION_EWRAM];
+	} else if (destRegion == GBA_REGION_IWRAM) {
+		uint32_t dOff = dest & 0x00FFFFFF;
+		if (dOff + (uint32_t) remaining > GBA_SIZE_IWRAM || (width == 2 && (dest & 1))) {
+			return false;
+		}
+		dstBuf = (uint8_t*) memory->iwram;
+		dstMask = GBA_SIZE_IWRAM - 1;
+		ramWait = 0;
+	} else if (destRegion == GBA_REGION_VRAM && width == 2 && !(dest & 1) && !(remaining & 1) && !gba->video.stallMask) {
+		uint32_t dOff = dest & 0x00FFFFFF;
+		if (dOff + (uint32_t) remaining > GBA_SIZE_VRAM) {
+			return false;
+		}
+		dstBuf = (uint8_t*) gba->video.vram;
+		dstMask = 0x0001FFFF;
+		ramWait = 0;
+		isVram = true;
+	} else {
+		return false;
+	}
+
+	const uint8_t* romBytes = (const uint8_t*) memory->rom;
+	const int32_t romLoad8Wait = memory->waitstatesNonseq16[srcRegion] + 2;
+	int cycles = 20 + memory->waitstatesNonseq32[srcRegion] + 2;
+	bool activePre = memory->prefetch && memory->activeRegion >= GBA_REGION_ROM0;
+	uint32_t lastPre = memory->lastPrefetchedPc;
+	const uint32_t pc = cpu->gprs[ARM_PC];
+	const int32_t s = cpu->memory.activeSeqCycles16;
+	const int32_t n16 = cpu->memory.activeNonseqCycles16;
+	const uint32_t destStart = dest;
+	struct GBAVideoRenderer* renderer = gba->video.renderer;
+
+	source += 4;
+	srcOff += 4;
+	int blockheader = 0;
+	int blocksRemaining = 0;
+	int halfword = 0;
+
+	while (remaining > 0) {
+		cycles += 14;
+		if (blocksRemaining) {
+			cycles += 18;
+			if (blockheader & 0x80) {
+				if (UNLIKELY(srcOff + 2 > memory->romSize)) {
+					break;
+				}
+				int block = romBytes[srcOff + 1] | (romBytes[srcOff] << 8);
+				cycles += romLoad8Wait * 2;
+				source += 2;
+				srcOff += 2;
+				uint32_t disp = dest - (block & 0x0FFF) - 1;
+				int bytes = (block >> 12) + 3;
+				bool fastDisp = LIKELY((disp >> BASE_OFFSET) == destRegion && (!isVram || (disp & 0x00FFFFFF) < GBA_SIZE_VRAM));
+				if (width == 1) {
+					while (bytes--) {
+						cycles += 10;
+						if (LIKELY(remaining)) {
+							--remaining;
+						} else {
+							mLOG(GBA_BIOS, GAME_ERROR, "Improperly compressed LZ77 data at %08X. "
+							     "This will lead to a buffer overrun at %08X and may crash on hardware.",
+							     cpu->gprs[0], cpu->gprs[1]);
+							if (gba->vbaBugCompat) {
+								break;
+							}
+						}
+						uint8_t b;
+						if (LIKELY(fastDisp)) {
+							b = dstBuf[disp & dstMask];
+							cycles += _lzMemoryStall(&lastPre, pc, activePre, s, n16, ramWait + 2);
+						} else {
+							memory->lastPrefetchedPc = lastPre;
+							b = (uint8_t) cpu->memory.load8(cpu, disp, &cycles);
+							lastPre = memory->lastPrefetchedPc;
+							fastDisp = ((disp + 1) >> BASE_OFFSET) == destRegion;
+						}
+						dstBuf[dest & dstMask] = b;
+						cycles += _lzMemoryStall(&lastPre, pc, activePre, s, n16, ramWait + 1);
+						++disp;
+						++dest;
+					}
+				} else {
+					while (bytes--) {
+						cycles += 10;
+						if (LIKELY(remaining)) {
+							--remaining;
+						} else {
+							mLOG(GBA_BIOS, GAME_ERROR, "Improperly compressed LZ77 data at %08X. "
+							     "This will lead to a buffer overrun at %08X and may crash on hardware.",
+							     cpu->gprs[0], cpu->gprs[1]);
+							if (gba->vbaBugCompat) {
+								break;
+							}
+						}
+						int byte;
+						if (LIKELY(fastDisp)) {
+							uint16_t raw16;
+							LOAD_16(raw16, disp & dstMask & ~1u, dstBuf);
+							byte = (int16_t) raw16;
+							cycles += _lzMemoryStall(&lastPre, pc, activePre, s, n16, ramWait + 2);
+						} else {
+							memory->lastPrefetchedPc = lastPre;
+							byte = (int16_t) cpu->memory.load16(cpu, disp & ~1u, &cycles);
+							lastPre = memory->lastPrefetchedPc;
+							fastDisp = (((disp + 1) >> BASE_OFFSET) == destRegion && (!isVram || ((disp + 1) & 0x00FFFFFF) < GBA_SIZE_VRAM));
+						}
+						if (dest & 1) {
+							byte >>= (disp & 1) * 8;
+							halfword |= byte << 8;
+							uint32_t wOff = (dest ^ 1) & dstMask & ~1u;
+							if (isVram) {
+								int16_t oldVal;
+								LOAD_16(oldVal, wOff, dstBuf);
+								if (oldVal != (int16_t) halfword) {
+									STORE_16(halfword, wOff, dstBuf);
+									renderer->writeVRAM(renderer, wOff);
+								}
+							} else {
+								STORE_16(halfword, wOff, dstBuf);
+							}
+							cycles += _lzMemoryStall(&lastPre, pc, activePre, s, n16, ramWait + 1);
+						} else {
+							byte >>= (disp & 1) * 8;
+							halfword = byte & 0xFF;
+						}
+						cycles += 4;
+						++disp;
+						++dest;
+					}
+				}
+			} else {
+				if (UNLIKELY(srcOff >= memory->romSize)) {
+					break;
+				}
+				int byte = romBytes[srcOff];
+				cycles += romLoad8Wait;
+				++source;
+				++srcOff;
+				if (width == 2) {
+					if (dest & 1) {
+						halfword |= byte << 8;
+						uint32_t wOff = (dest ^ 1) & dstMask & ~1u;
+						if (isVram) {
+							int16_t oldVal;
+							LOAD_16(oldVal, wOff, dstBuf);
+							if (oldVal != (int16_t) halfword) {
+								STORE_16(halfword, wOff, dstBuf);
+								renderer->writeVRAM(renderer, wOff);
+							}
+						} else {
+							STORE_16(halfword, wOff, dstBuf);
+						}
+						cycles += _lzMemoryStall(&lastPre, pc, activePre, s, n16, ramWait + 1);
+					} else {
+						halfword = byte;
+					}
+				} else {
+					dstBuf[dest & dstMask] = (uint8_t) byte;
+					cycles += _lzMemoryStall(&lastPre, pc, activePre, s, n16, ramWait + 1);
+				}
+				++dest;
+				--remaining;
+			}
+			blockheader <<= 1;
+			--blocksRemaining;
+		} else {
+			if (UNLIKELY(srcOff >= memory->romSize)) {
+				break;
+			}
+			blockheader = romBytes[srcOff];
+			cycles += romLoad8Wait;
+			++source;
+			++srcOff;
+			blocksRemaining = 8;
+		}
+	}
+
+	memory->lastPrefetchedPc = lastPre;
+	if (!isVram && UNLIKELY(cpu->jitCodePages != NULL) && dest > destStart) {
+		uint32_t ramBase = (destRegion == GBA_REGION_IWRAM) ? ARM_JIT_EWRAM_SIZE : 0;
+		ARMJitInvalidateRange(cpu, ramBase + (destStart & dstMask), ramBase + ((dest - 1) & dstMask) + 1);
+	}
+	cpu->gprs[0] = source;
+	cpu->gprs[1] = dest;
+	cpu->gprs[3] = 0;
+	gba->biosStall = cycles;
+	return true;
+}
+
 static void _unLz77(struct GBA* gba, int width) {
+	if (_unLz77Fast(gba, width)) {
+		return;
+	}
 	struct ARMCore* cpu = gba->cpu;
 	uint32_t source = cpu->gprs[0];
 	uint32_t dest = cpu->gprs[1];

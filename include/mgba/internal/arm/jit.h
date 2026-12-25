@@ -47,6 +47,7 @@ void ARMJitSetEnabled(struct ARMCore* cpu, bool enabled);
 bool ARMJitIsEnabled(struct ARMCore* cpu);
 void ARMJitFlush(struct ARMCore* cpu);
 void ARMJitInvalidateWrite(struct ARMCore* cpu, unsigned offset);
+void ARMJitInvalidateRange(struct ARMCore* cpu, unsigned startOffset, unsigned endOffset);
 void ARMJitRunLoop(struct ARMCore* cpu);
 const struct ARMJitStats* ARMJitGetStats(struct ARMCore* cpu);
 
